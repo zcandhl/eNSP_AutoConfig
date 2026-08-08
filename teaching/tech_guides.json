@@ -1,0 +1,242 @@
+{
+  "vlan": {
+    "title": "VLAN 虚拟局域网",
+    "what": "VLAN 把一台物理交换机逻辑划分成多个广播域，同一 VLAN 内主机可二层互通，不同 VLAN 需三层路由。",
+    "when": "部门隔离、宿舍网分段、接入层与汇聚层划分广播域时使用。",
+    "key_points": [
+      "Access 口连接 PC，通常只属于一个 VLAN",
+      "Trunk 口连接交换机或路由器，可承载多个 VLAN（带 Tag）",
+      "Hybrid 可同时配置 tagged / untagged，较灵活"
+    ],
+    "common_mistakes": [
+      "两端 Trunk 允许的 VLAN 不一致导致互通失败",
+      "忘记创建 VLAN 就配置端口",
+      "PVID 与对端不一致导致本征 VLAN 错乱"
+    ]
+  },
+  "interface_ip": {
+    "title": "接口 IP 地址",
+    "what": "为三层接口配置 IPv4 地址，是路由、互通的基础。",
+    "when": "路由器物理口、三层交换机路由口、连接上下游网段时配置。",
+    "key_points": [
+      "三层交换机物理口默认二层，需 undo portswitch 后再配 IP",
+      "掩码可用点分十进制或前缀长度（如 24）",
+      "配置后建议 undo shutdown 确保接口 UP"
+    ],
+    "common_mistakes": [
+      "交换机未 undo portswitch 导致配 IP 失败",
+      "两端 IP 不在同一网段却期望直连互通",
+      "掩码写错导致网段计算错误"
+    ]
+  },
+  "eth_trunk": {
+    "title": "Eth-Trunk 链路聚合",
+    "what": "把多条物理链路捆绑成一条逻辑链路，提高带宽并提供冗余。",
+    "when": "交换机之间需要更高带宽或链路备份时使用。",
+    "key_points": [
+      "手工模式简单；LACP 更适合跨设备、自动协商",
+      "成员口速率、双工建议一致",
+      "负载分担可按源/目的 IP 或 MAC 选择"
+    ],
+    "common_mistakes": [
+      "只配一端聚合，对端仍是独立口",
+      "成员口已属于其他聚合或 VLAN 配置冲突",
+      "两端模式不一致（手工 vs LACP）"
+    ]
+  },
+  "stp": {
+    "title": "生成树 STP/RSTP/MSTP",
+    "what": "通过阻塞冗余链路消除二层环路，并在拓扑变化时重新计算。",
+    "when": "交换网络存在冗余链路时必须考虑，否则可能广播风暴。",
+    "key_points": [
+      "STP 收敛慢；RSTP 更快；MSTP 可按 VLAN 映射多实例",
+      "桥优先级越小越容易成为根桥",
+      "连接终端的端口可设为边缘端口，加快收敛"
+    ],
+    "common_mistakes": [
+      "环路环境未开 STP 导致网络瘫痪",
+      "MSTP 域名/实例映射两端不一致",
+      "错误把上行口设为边缘端口"
+    ]
+  },
+  "static_route": {
+    "title": "静态路由",
+    "what": "管理员手工指定到达某网段的下一跳或出接口。",
+    "when": "小型网络、出口路由、默认路由、路由协议不适用时使用。",
+    "key_points": [
+      "以太网出口通常写下一跳 IP，更稳定",
+      "可一次配置多条路由",
+      "默认路由常写 0.0.0.0 0.0.0.0"
+    ],
+    "common_mistakes": [
+      "下一跳不可达",
+      "只配了去程未配回程（单向通）",
+      "掩码错误导致匹配不到"
+    ]
+  },
+  "rip": {
+    "title": "RIP 路由协议",
+    "what": "基于跳数的距离矢量协议，配置简单，适合入门教学。",
+    "when": "小型实验网、理解动态路由基本概念时使用。",
+    "key_points": [
+      "推荐 RIPv2，并关闭自动汇总",
+      "network 宣告的是网段，不是精确主机路由",
+      "用户侧接口可配置 silent-interface"
+    ],
+    "common_mistakes": [
+      "宣告网段写错导致邻居学不到路由",
+      "v1/v2 混用导致兼容问题",
+      "把静默接口配在需要互发更新的链路上"
+    ]
+  },
+  "ospf": {
+    "title": "OSPF 链路状态路由",
+    "what": "基于链路状态的 IGP，支持分区、快速收敛，是课程核心协议。",
+    "when": "园区网、中大型实验拓扑、多区域实验时使用。",
+    "key_points": [
+      "Router-ID 建议手工指定且全网唯一",
+      "network 使用反掩码（wildcard），与子网掩码相反",
+      "Stub/NSSA、静默接口是常见进阶点"
+    ],
+    "common_mistakes": [
+      "反掩码写错（写成正掩码）",
+      "Area 不一致导致无法建邻",
+      "未配 Router-ID 或冲突"
+    ]
+  },
+  "bgp": {
+    "title": "BGP 边界网关协议",
+    "what": "用于自治系统（AS）之间交换路由，课程中常做基础邻居与网段宣告。",
+    "when": "多 AS 实验、理解互联网路由思想时使用。",
+    "key_points": [
+      "需配置本地 AS、Router-ID、对等体 AS",
+      "EBGP 邻居通常直连",
+      "network 宣告要与本地路由表匹配"
+    ],
+    "common_mistakes": [
+      "对等体 AS 写反",
+      "宣告网段本地不存在导致无法发布",
+      "邻居 IP 不可达"
+    ]
+  },
+  "isis": {
+    "title": "IS-IS",
+    "what": "链路状态 IGP，使用 NET（网络实体名）标识路由器。",
+    "when": "了解运营商/大型网络常用 IGP，或对比 OSPF 时实验。",
+    "key_points": [
+      "NET 格式类似 49.xxxx.xxxx.xxxx.00",
+      "需在接口上 isis enable",
+      "可设置 level-1 / level-2"
+    ],
+    "common_mistakes": [
+      "NET 格式错误",
+      "只配进程未在接口启用",
+      "Level 不匹配导致建邻失败"
+    ]
+  },
+  "dhcp": {
+    "title": "DHCP 动态主机配置",
+    "what": "自动分配 IP、网关、DNS，减少手工配置终端。",
+    "when": "接入层为 PC 批量分配地址、实验模拟办公网时使用。",
+    "key_points": [
+      "接口地址池：基于接口 IP 网段自动分配",
+      "全局地址池：先建池再在接口引用",
+      "记得排除网关等保留地址"
+    ],
+    "common_mistakes": [
+      "接口未配 IP 就开接口池",
+      "未 dhcp enable",
+      "排除地址范围写错"
+    ]
+  },
+  "virtual_interface": {
+    "title": "虚拟接口 Vlanif / Loopback",
+    "what": "Vlanif 是 VLAN 的三层接口（常作网关）；Loopback 是稳定的逻辑接口。",
+    "when": "三层交换做网关、OSPF/BGP Router-ID、管理地址时使用。",
+    "key_points": [
+      "先有 VLAN，再建 Vlanif",
+      "Loopback 地址常作 Router-ID",
+      "Vlanif 需要 undo shutdown"
+    ],
+    "common_mistakes": [
+      "VLAN 不存在就建 Vlanif",
+      "网关地址与终端不在同网段",
+      "忘记开启 Vlanif"
+    ]
+  },
+  "acl": {
+    "title": "ACL 访问控制列表",
+    "what": "按规则匹配报文并 permit/deny，用于流量过滤、配合 NAT 等。",
+    "when": "限制某网段访问、实验安全策略、NAT 匹配感兴趣流时使用。",
+    "key_points": [
+      "标准 ACL 看源；扩展 ACL 可看协议/源/目的",
+      "规则按序匹配，建议精确规则在前",
+      "创建后需应用到接口入/出方向才生效"
+    ],
+    "common_mistakes": [
+      "只建 ACL 未应用到接口",
+      "反掩码写错",
+      "方向配反（inbound/outbound）"
+    ]
+  },
+  "nat": {
+    "title": "NAT 网络地址转换",
+    "what": "转换私网与公网地址，实现上网或端口映射。",
+    "when": "私网访问外网（Easy IP）、内网服务器映射公网端口时使用。",
+    "key_points": [
+      "Easy IP：出接口 + ACL 匹配内网源",
+      "NAT Server：公网端口映射到内网主机",
+      "ACL 定义「谁允许被转换」"
+    ],
+    "common_mistakes": [
+      "ACL 未匹配到内网流量",
+      "NAT 配在错误出接口",
+      "缺省路由不通导致转换后仍无法上网"
+    ]
+  },
+  "vrrp": {
+    "title": "VRRP 虚拟路由冗余",
+    "what": "多台路由器备份同一个虚拟网关 IP，提高网关可靠性。",
+    "when": "双出口网关、避免单点故障的网关实验。",
+    "key_points": [
+      "VRID 与虚拟 IP 两端一致",
+      "优先级高者成为 Master",
+      "可追踪上行口，故障时降低优先级切换"
+    ],
+    "common_mistakes": [
+      "虚拟 IP 与接口 IP 冲突或不在同网段",
+      "两端 VRID 不一致",
+      "抢占/追踪参数导致来回切换"
+    ]
+  },
+  "wlan": {
+    "title": "WLAN 无线局域网（AC）",
+    "what": "在 AC 上配置 SSID、安全、VAP、射频与 AP 上线，实现无线接入。",
+    "when": "无线网络技术实验：SSID、WPA2/WPA3、AP 上线、信道功率与业务 VLAN。",
+    "key_points": [
+      "流程：源接口 → 域模板 → SSID → 安全 → VAP → AP 组/射频 → AP-MAC 上线",
+      "隧道转发业务回 AC；直接转发适合本地桥接场景",
+      "国家码影响可用信道，实验需与拓扑环境一致"
+    ],
+    "common_mistakes": [
+      "未配 CAPWAP 源接口导致 AP 无法上线",
+      "VAP 未绑定到对应射频",
+      "业务 VLAN 与有线侧未打通"
+    ]
+  },
+  "firewall_policy": {
+    "title": "防火墙安全策略",
+    "what": "通过安全域划分接口，再用安全策略控制域间流量放行或拒绝。",
+    "when": "防火墙/USG 实验：内外网隔离、允许上网、限制访问。",
+    "key_points": [
+      "先把接口加入 trust/untrust 等安全域",
+      "策略匹配源域、目的域，再决定 permit/deny",
+      "默认往往拒绝，需显式放行感兴趣流量"
+    ],
+    "common_mistakes": [
+      "接口未加入正确安全域",
+      "源/目的域写反导致策略不命中",
+      "只配 NAT 未配安全策略仍不通"
+    ]
+  }
+}

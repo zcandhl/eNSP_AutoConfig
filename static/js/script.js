@@ -22,7 +22,8 @@ const TECH_NAMES = {
     'acl': '🛡️ ACL',
     'nat': '🌊 NAT',
     'vrrp': '⚡ VRRP',
-    'wlan': '📶 WLAN'
+    'wlan': '📶 WLAN',
+    'firewall_policy': '🧱 防火墙策略'
 };
 
 const CATEGORY_NAMES = {
@@ -313,9 +314,19 @@ function bindDynamicExtras() {
         const extrasDiv = document.getElementById('dhcp_extras');
         const update = () => {
             if (mode.value === 'interface') {
-                extrasDiv.innerHTML = makeExtraField('p_interface', '接口名', '如 GigabitEthernet0/0/1') + makeExtraField('p_dns', 'DNS 服务器', '如 8.8.8.8');
+                extrasDiv.innerHTML = makeExtraField('p_interface', '接口名', '如 GigabitEthernet0/0/1') +
+                    makeExtraField('p_dns', 'DNS 服务器', '如 8.8.8.8') +
+                    makeExtraField('p_lease_day', '租期天数（可选）', '如 1') +
+                    makeExtraField('p_excluded_ip', '排除地址（可选）', '如 192.168.1.1-192.168.1.10');
             } else {
-                extrasDiv.innerHTML = makeExtraField('p_pool_name', '地址池名称', '如 pool1') + makeExtraField('p_gateway', '网关地址', '如 192.168.1.1') + makeExtraField('p_network', '网段', '如 192.168.1.0') + makeExtraField('p_mask', '子网掩码', '如 255.255.255.0') + makeExtraField('p_dns', 'DNS 服务器', '如 8.8.8.8') + makeExtraField('p_interface', '应用接口', '如 GigabitEthernet0/0/1');
+                extrasDiv.innerHTML = makeExtraField('p_pool_name', '地址池名称', '如 pool1') +
+                    makeExtraField('p_gateway', '网关地址', '如 192.168.1.1') +
+                    makeExtraField('p_network', '网段', '如 192.168.1.0') +
+                    makeExtraField('p_mask', '子网掩码', '如 255.255.255.0') +
+                    makeExtraField('p_dns', 'DNS 服务器', '如 8.8.8.8') +
+                    makeExtraField('p_interface', '应用接口', '如 GigabitEthernet0/0/1') +
+                    makeExtraField('p_lease_day', '租期天数（可选）', '如 1') +
+                    makeExtraField('p_excluded_ip', '排除地址（可选）', '如 192.168.1.1-192.168.1.10');
             }
             if (interfaceCache.length > 0) {
                 setTimeout(() => { updateInterfaceSelects(); }, 0);
@@ -634,6 +645,13 @@ async function uploadTopo() {
     const readBtn = document.getElementById('readInterfacesBtn');
     if (data.status === 'success') {
         deviceDataList = data.data;
+        window.topologyGraph = data.topology || {
+            devices: (data.data || []).map(function (d) {
+                return Object.assign({}, d, { configurable: true });
+            }),
+            links: [],
+            labels: []
+        };
         select.innerHTML = '<option value="">请选择设备</option>';
         data.data.forEach(dev => {
             const opt = document.createElement('option');
@@ -642,7 +660,6 @@ async function uploadTopo() {
             opt.text = `${dev.name} [${catName}] - 端口:${dev.port}`;
             select.appendChild(opt);
         });
-        alert('解析成功！');
         updateStepIndicator(2);
         select.onchange = () => {
             const port = select.value;
@@ -672,6 +689,7 @@ async function uploadTopo() {
                 showInterfaceLoadStatus('');
                 updateTechSelect();
             }
+            if (typeof highlightTopoDevice === 'function') highlightTopoDevice(port);
         };
         if (select.value) {
             currentDevicePort = select.value;
@@ -691,8 +709,13 @@ async function uploadTopo() {
         } else {
             readBtn.disabled = true;
         }
+        if (typeof renderTopologyGraph === 'function') {
+            renderTopologyGraph(window.topologyGraph);
+        }
+        return true;
     } else {
         alert('解析失败: ' + data.msg);
+        return false;
     }
 }
 
@@ -702,7 +725,7 @@ function updateTechSelect() {
     techSelect.innerHTML = '';
     const allTechs = [
         'interface_ip', 'vlan', 'dhcp', 'virtual_interface', 'eth_trunk',
-        'stp', 'static_route', 'rip', 'ospf', 'bgp', 'isis', 'acl', 'nat', 'vrrp', 'wlan'
+        'stp', 'static_route', 'rip', 'ospf', 'bgp', 'isis', 'acl', 'nat', 'vrrp', 'wlan', 'firewall_policy'
     ];
     const available = currentAvailableTechs.length > 0 ? currentAvailableTechs : allTechs;
     allTechs.forEach(tech => {
@@ -977,9 +1000,9 @@ async function readDeviceConfig() {
 
 async function pushCustomConfig() {
     const port = currentDevicePort;
-    if (!port) { alert('请先选择目标设备'); return; }
+    if (!port) { alert('请先选择目标设备'); return { status: 'error', msg: '未选择设备' }; }
     const commands = document.getElementById('configTextarea').value.trim();
-    if (!commands) { alert('配置内容不能为空'); return; }
+    if (!commands) { alert('配置内容不能为空'); return { status: 'error', msg: '配置内容为空' }; }
     const terminal = document.getElementById('terminal');
     switchPanel('terminal');
     terminal.innerHTML = "⏳ 正在推送自定义配置...\n";
@@ -990,17 +1013,23 @@ async function pushCustomConfig() {
             body: JSON.stringify({ port: parseInt(port), commands: commands })
         });
         const data = await res.json();
+        // 后端失败时常用 log 字段，不一定有 msg
+        const detail = data.msg || data.log || '未知错误';
         if (data.status === 'success') {
             terminal.innerHTML += '✅ 配置推送完成\n';
-            terminal.innerHTML += data.log;
-        } else {
-            terminal.innerHTML += `❌ 推送失败: ${data.msg}\n`;
+            if (data.log) terminal.innerHTML += data.log;
+            terminal.scrollTop = terminal.scrollHeight;
+            return data;
         }
+        terminal.innerHTML += `❌ 推送失败\n${detail}\n`;
+        terminal.scrollTop = terminal.scrollHeight;
+        return { status: 'error', msg: detail, log: data.log || '' };
     } catch (e) {
         console.error(e);
-        terminal.innerHTML += '❌ 推送配置失败，请检查设备连接\n';
+        terminal.innerHTML += '❌ 推送配置失败，请检查设备连接与 eNSP 是否已启动\n';
+        terminal.scrollTop = terminal.scrollHeight;
+        return { status: 'error', msg: String(e) };
     }
-    terminal.scrollTop = terminal.scrollHeight;
 }
 
 async function saveDeviceConfig() {
@@ -1578,23 +1607,93 @@ const AI_PROVIDERS = {
 
 let aiChatHistory = [];
 let aiIsSending = false;
+let aiAbortController = null;
+
+function setAISendingUI(busy) {
+    aiIsSending = !!busy;
+    const sendBtn = document.getElementById('aiSendBtn');
+    const stopBtn = document.getElementById('aiStopBtn');
+    if (sendBtn) {
+        sendBtn.disabled = !!busy;
+        sendBtn.style.display = busy ? 'none' : '';
+    }
+    if (stopBtn) {
+        stopBtn.style.display = busy ? '' : 'none';
+        stopBtn.disabled = !busy;
+    }
+}
+
+function stopAIMessage() {
+    if (!aiIsSending || !aiAbortController) return;
+    try {
+        aiAbortController.abort();
+    } catch (e) { /* ignore */ }
+}
 
 function toggleAIPanel() {
-    const panel = document.getElementById('aiPanel');
-    const fab = document.getElementById('aiFab');
-    panel.classList.toggle('hidden');
-    if (panel.classList.contains('hidden')) {
-        fab.classList.add('visible');
-    } else {
-        fab.classList.remove('visible');
+    if (typeof openLearnAI === 'function') openLearnAI();
+}
+
+function buildAIContext() {
+    const select = document.getElementById('deviceSelect');
+    const techSel = document.getElementById('techSelect');
+    const port = select && select.value ? String(select.value) : '';
+    let deviceName = '';
+    let category = '';
+    if (port && typeof deviceDataList !== 'undefined' && deviceDataList) {
+        const dev = deviceDataList.find(d => String(d.port) === port);
+        if (dev) {
+            deviceName = dev.name || '';
+            category = dev.category || '';
+        }
     }
+    if (!deviceName && select && select.selectedIndex > 0) {
+        deviceName = (select.options[select.selectedIndex].text || '').split('[')[0].trim();
+    }
+    const tech = techSel ? techSel.value : '';
+    const techName = (typeof TECH_NAMES !== 'undefined' && TECH_NAMES[tech]) ? TECH_NAMES[tech] : tech;
+    return {
+        port: port,
+        deviceName: deviceName,
+        category: category,
+        tech: tech,
+        techName: techName || ''
+    };
+}
+
+function formatAIContextPrompt(ctx) {
+    const parts = [];
+    if (ctx.deviceName || ctx.port) {
+        parts.push('当前设备: ' + (ctx.deviceName || '未知') + (ctx.port ? (' (Console ' + ctx.port + ')') : ''));
+    }
+    if (ctx.category) parts.push('设备类别: ' + ctx.category);
+    if (ctx.techName || ctx.tech) parts.push('当前技术: ' + (ctx.techName || ctx.tech));
+    parts.push('运行环境: 华为 eNSP 模拟器（非真实交换机、非 Cisco）');
+    parts.push('命令约束: 仅华为 VRP；禁止 interface range；多接口请逐个 interface Ethernet0/0/x 配置；接口名写全称');
+    if (!parts.length) return '';
+    return '【课堂上下文】\n' + parts.join('\n') + '\n请结合以上上下文回答；若生成配置，只输出可在 eNSP 中执行的华为 VRP 命令。\n\n';
+}
+
+function updateAIContextBar() {
+    const el = document.getElementById('aiCtxSummary');
+    if (!el) return;
+    const ctx = buildAIContext();
+    const bits = [];
+    if (ctx.deviceName || ctx.port) {
+        bits.push((ctx.deviceName || '设备') + (ctx.port ? (':' + ctx.port) : ''));
+    } else {
+        bits.push('未选设备');
+    }
+    bits.push(ctx.techName || ctx.tech || '未选技术');
+    el.textContent = bits.join(' · ');
 }
 
 function toggleAIConfig() {
     const form = document.getElementById('aiConfigForm');
     const arrow = document.getElementById('aiConfigArrow');
+    if (!form) return;
     form.classList.toggle('collapsed');
-    arrow.classList.toggle('collapsed');
+    if (arrow) arrow.classList.toggle('collapsed');
 }
 
 function onAIProviderChange() {
@@ -1768,20 +1867,29 @@ async function sendAIMessage() {
 
     const config = getAIConfig();
     if (!config.baseUrl || !config.model) {
-        addAIChatMsg('system', '⚠️ 请先配置AI模型（点击上方"模型配置"）');
-        toggleAIConfig();
-        if (document.getElementById('aiConfigForm').classList.contains('collapsed')) {
-            toggleAIConfig();
-        }
+        addAIChatMsg('system', '⚠️ 请先配置 AI 模型（展开上方「模型配置」）');
+        const form = document.getElementById('aiConfigForm');
+        if (form && form.classList.contains('collapsed')) toggleAIConfig();
         return;
     }
 
-    aiIsSending = true;
-    document.getElementById('aiSendBtn').disabled = true;
+    if (typeof openLearnAI === 'function') {
+        // 确保在 AI 页签可见
+        const aiPane = document.getElementById('learnPaneAI');
+        if (aiPane && aiPane.style.display === 'none') openLearnAI();
+    }
+
+    const controller = new AbortController();
+    aiAbortController = controller;
+    setAISendingUI(true);
     input.value = '';
 
     addAIChatMsg('user', prompt);
     aiChatHistory.push({ role: 'user', content: prompt });
+
+    const ctx = buildAIContext();
+    updateAIContextBar();
+    const fullPrompt = formatAIContextPrompt(ctx) + prompt;
 
     addAITypingIndicator();
 
@@ -1789,8 +1897,9 @@ async function sendAIMessage() {
         const res = await fetch('/api/ai_generate', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
+            signal: controller.signal,
             body: JSON.stringify({
-                prompt: prompt,
+                prompt: fullPrompt,
                 base_url: config.baseUrl,
                 api_key: config.apiKey,
                 model: config.model,
@@ -1803,35 +1912,94 @@ async function sendAIMessage() {
         if (data.status === 'success') {
             addAIChatMsg('assistant', data.config);
             aiChatHistory.push({ role: 'assistant', content: data.config });
+            if (/interface\s+range\b/i.test(data.config || '')) {
+                addAIChatMsg('system', '⚠️ 检测到 interface range（eNSP 通常不支持）。请让我「改成逐个 interface 配置」后再写入。');
+            }
         } else {
             addAIChatMsg('system', '❌ ' + data.msg);
         }
     } catch (e) {
         removeAITypingIndicator();
-        addAIChatMsg('system', '❌ 请求失败，请检查后端服务');
+        if (e && (e.name === 'AbortError' || controller.signal.aborted)) {
+            addAIChatMsg('system', '⏹ 已停止响应');
+        } else {
+            addAIChatMsg('system', '❌ 请求失败，请检查后端服务');
+        }
     }
 
-    aiIsSending = false;
-    document.getElementById('aiSendBtn').disabled = false;
+    if (aiAbortController === controller) aiAbortController = null;
+    setAISendingUI(false);
+}
+
+function ensureCliApplyButtonVisible() {
+    const applyBtn = document.getElementById('btnApply');
+    const previewBtn = document.getElementById('btnPreview');
+    const batch = document.getElementById('batchMode');
+    const bar = document.getElementById('configActionBar');
+    if (bar) {
+        bar.style.display = 'flex';
+        bar.classList.add('cli-push-ready');
+    }
+    if (applyBtn) {
+        applyBtn.style.display = (batch && batch.checked) ? 'none' : '';
+        applyBtn.disabled = !currentDevicePort;
+        applyBtn.classList.add('teach-btn-primary');
+    }
+    if (previewBtn) previewBtn.style.display = '';
+    if (typeof updateActionButtons === 'function') updateActionButtons();
 }
 
 function applyAIConfig(commands) {
     const decoded = commands.replace(/\\n/g, '\n').replace(/\\'/g, "'");
-    document.getElementById('configTextarea').value = decoded;
-    switchPanel('editor');
-    addAIChatMsg('system', '✅ 配置已应用到编辑器');
+    const ta = document.getElementById('configTextarea');
+    if (ta) ta.value = decoded;
+    if (typeof setWorkMode === 'function') setWorkMode('cli');
+    else if (typeof switchPanel === 'function') switchPanel('editor');
+    ensureCliApplyButtonVisible();
+    // 滚动到底部操作栏，避免按钮被挡住
+    const bar = document.getElementById('configActionBar');
+    if (bar && bar.scrollIntoView) {
+        setTimeout(function () { bar.scrollIntoView({ behavior: 'smooth', block: 'nearest' }); }, 80);
+    }
+    if (!currentDevicePort) {
+        addAIChatMsg('system', '✅ 已应用到 CLI 编辑器。请先在左侧拓扑选设备，再点底部橙色「写入设备」。');
+    } else {
+        addAIChatMsg('system', '✅ 已应用到 CLI 编辑器。请点工作区底部橙色「写入设备」下发。');
+    }
 }
 
-function pushAIConfig(commands) {
+async function pushAIConfig(commands) {
     const decoded = commands.replace(/\\n/g, '\n').replace(/\\'/g, "'");
     const port = currentDevicePort;
     if (!port) {
-        addAIChatMsg('system', '⚠️ 请先选择目标设备');
+        addAIChatMsg('system', '⚠️ 请先在左侧拓扑选择目标设备');
         return;
     }
-    document.getElementById('configTextarea').value = decoded;
-    pushCustomConfig();
-    addAIChatMsg('system', '📤 正在将AI配置写入设备...');
+    const ta = document.getElementById('configTextarea');
+    if (ta) ta.value = decoded;
+    if (typeof setWorkMode === 'function') setWorkMode('cli');
+    addAIChatMsg('system', '📤 正在将 AI 配置写入设备…');
+    const result = await pushCustomConfig();
+    if (result && result.status === 'success') {
+        addAIChatMsg('system', '✅ 已写入设备，可在执行日志中查看回显');
+    } else {
+        const detail = (result && (result.msg || result.log)) || '未知错误';
+        addAIChatMsg('system', '❌ 写入失败：' + String(detail).split('\n')[0]);
+    }
 }
 
-window.onload = () => { initTheme(); changeTech(); loadAIConfig(); document.getElementById('aiChatInput').addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); sendAIMessage(); } }); };
+window.onload = () => {
+    initTheme();
+    changeTech();
+    loadAIConfig();
+    updateAIContextBar();
+    const aiInput = document.getElementById('aiChatInput');
+    if (aiInput) {
+        aiInput.addEventListener('keydown', (e) => {
+            if (e.key === 'Enter' && !e.shiftKey) {
+                e.preventDefault();
+                sendAIMessage();
+            }
+        });
+    }
+};

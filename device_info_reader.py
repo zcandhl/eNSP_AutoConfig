@@ -7,100 +7,30 @@ import time
 import re
 import logging
 
+from config import Config
+from network_utils import (
+    _is_prompt_line,
+    _flush_buffer,
+    _handle_more_prompt,
+    _send_and_wait,
+    _ensure_user_view
+)
+
 logger = logging.getLogger(__name__)
-
-PROMPT_PATTERN = re.compile(r'[<\[][^\s\]>]+[>\]]')
-
-def _is_prompt_line(line):
-    stripped = line.strip()
-    if not stripped:
-        return False
-    if PROMPT_PATTERN.search(stripped):
-        return True
-    if stripped.endswith('#') or stripped.endswith('>'):
-        return True
-    return False
-
-def _flush_buffer(client, timeout=1):
-    client.settimeout(timeout)
-    try:
-        while True:
-            chunk = client.recv(4096)
-            if not chunk:
-                break
-            text = chunk.decode('ascii', errors='ignore')
-            if '---- More ----' in text:
-                client.sendall(b" ")
-                time.sleep(0.05)
-    except socket.timeout:
-        pass
-
-def _handle_more_prompt(client, output_so_far=b'', timeout=8):
-    output = output_so_far
-    client.settimeout(timeout)
-    start = time.time()
-    while time.time() - start < timeout:
-        try:
-            chunk = client.recv(4096)
-            if not chunk:
-                break
-            output += chunk
-            text = output.decode('ascii', errors='ignore')
-            if '---- More ----' in text:
-                client.sendall(b" ")
-                time.sleep(0.05)
-                continue
-            lines = text.strip().split('\n')
-            if lines and _is_prompt_line(lines[-1]):
-                # 再读取一次，确保获取完整配置
-                time.sleep(0.1)
-                try:
-                    chunk = client.recv(4096)
-                    if chunk:
-                        output += chunk
-                except socket.timeout:
-                    pass
-                break
-        except socket.timeout:
-            break
-    # 过滤掉所有 ---- More ---- 字符串
-    result = output.decode('ascii', errors='ignore')
-    result = result.replace('---- More ----', '')
-    return result
-
-def _send_and_wait(client, cmd, timeout=8):
-    client.sendall(cmd.encode('ascii') + b"\n")
-    return _handle_more_prompt(client, timeout=timeout)
-
-def _ensure_user_view(client):
-    client.sendall(b"\n")
-    time.sleep(0.2)
-    output = _handle_more_prompt(client, timeout=3)
-    lines = output.strip().split('\n') if output.strip() else ['']
-    last_line = lines[-1] if lines else ''
-    if _is_prompt_line(last_line) and not last_line.strip().startswith('<'):
-        for _ in range(5):
-            client.sendall(b"quit\n")
-            time.sleep(0.1)
-            out = _handle_more_prompt(client, timeout=2)
-            last = out.strip().split('\n')[-1] if out.strip() else ''
-            if last.strip().startswith('<') or last.strip().endswith('>'):
-                break
-    _flush_buffer(client)
 
 
 def get_full_device_config(port):
     """获取设备完整配置信息"""
-    host = "127.0.0.1"
+    host = Config.HOST
     logger.info(f'开始获取设备完整配置信息: 主机={host}, 端口={port}')
 
-    max_retries = 3
-    retry_interval = 1
+    max_retries = Config.MAX_RETRIES
+    retry_interval = Config.RETRY_INTERVAL
 
     for attempt in range(max_retries):
         try:
             client = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-            client.settimeout(10.0)
+            client.settimeout(Config.SOCKET_TIMEOUT)
             client.connect((host, port))
             logger.info(f'设备连接成功 (尝试 {attempt + 1}/{max_retries})')
 
@@ -108,7 +38,6 @@ def get_full_device_config(port):
             _ensure_user_view(client)
 
             _send_and_wait(client, "system-view", timeout=5)
-            _send_and_wait(client, "screen-length 0 temporary", timeout=5)
             _send_and_wait(client, "quit", timeout=5)
 
             full_config = {
@@ -140,11 +69,7 @@ def get_full_device_config(port):
             for cmd, info_type in commands_info:
                 try:
                     if cmd == "display current-configuration":
-                        _send_and_wait(client, "system-view", timeout=5)
-                        _send_and_wait(client, "screen-length 0 temporary", timeout=5)
                         output = _send_and_wait(client, cmd, timeout=30)
-                        quit_output = _send_and_wait(client, "return", timeout=5)
-                        output = output + "\n" + quit_output
                     else:
                         output = _send_and_wait(client, cmd, timeout=10)
                     parsed_info = _parse_device_output(output, info_type)
@@ -370,7 +295,7 @@ def _parse_snmp_info(output):
 
 def get_detailed_device_info(port):
     """获取设备详细信息（简化的完整配置）"""
-    host = "127.0.0.1"
+    host = Config.HOST
     logger.info(f'开始获取设备详细信息: 主机={host}, 端口={port}')
 
     try:
@@ -383,7 +308,6 @@ def get_detailed_device_info(port):
         _ensure_user_view(client)
 
         _send_and_wait(client, "system-view", timeout=5)
-        _send_and_wait(client, "screen-length 0 temporary", timeout=5)
         _send_and_wait(client, "quit", timeout=5)
 
         device_info = {
@@ -465,7 +389,7 @@ def get_detailed_device_info(port):
 
 def get_device_diagnostics(port):
     """获取设备诊断信息"""
-    host = "127.0.0.1"
+    host = Config.HOST
     logger.info(f'开始获取设备诊断信息: 主机={host}, 端口={port}')
 
     try:
@@ -477,7 +401,6 @@ def get_device_diagnostics(port):
         _ensure_user_view(client)
 
         _send_and_wait(client, "system-view", timeout=5)
-        _send_and_wait(client, "screen-length 0 temporary", timeout=5)
         _send_and_wait(client, "quit", timeout=5)
 
         diagnostics = {
@@ -531,7 +454,7 @@ def get_device_diagnostics(port):
 
 def get_network_topology_info(port):
     """获取网络拓扑相关信息"""
-    host = "127.0.0.1"
+    host = Config.HOST
     logger.info(f'开始获取网络拓扑信息: 主机={host}, 端口={port}')
 
     try:
@@ -543,7 +466,6 @@ def get_network_topology_info(port):
         _ensure_user_view(client)
 
         _send_and_wait(client, "system-view", timeout=5)
-        _send_and_wait(client, "screen-length 0 temporary", timeout=5)
         _send_and_wait(client, "quit", timeout=5)
 
         topology_info = {

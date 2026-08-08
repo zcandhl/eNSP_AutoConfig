@@ -8,23 +8,27 @@ import tempfile
 import os
 import logging
 
-# 配置日志
-logging.basicConfig(
-    level=logging.INFO,
-    format='%(asctime)s - %(name)s - %(levelname)s - %(message)s',
-    handlers=[
-        logging.FileHandler('core.log'),
-        logging.StreamHandler()
-    ]
+from config import Config
+from network_utils import (
+    _is_prompt_line,
+    _flush_buffer,
+    _handle_more_prompt,
+    _send_and_wait,
+    _ensure_user_view,
+    send_command,
+    _wait_for_prompt,
+    _is_prompt_at_user_view,
+    _execute_command,
+    _has_command_error,
 )
+
 logger = logging.getLogger(__name__)
 
 # ========== 1. Topo 解析（增强版） ==========
 def parse_topo(file_path):
     logger.info(f'开始解析拓扑文件: {file_path}')
-    devices = []
     root = None
-    
+
     try:
         with open(file_path, 'rb') as f:
             raw_data = f.read()
@@ -32,97 +36,274 @@ def parse_topo(file_path):
     except Exception as e:
         logger.error(f'读取文件失败: {str(e)}')
         return {"status": "error", "msg": f"读取文件失败: {str(e)}"}
-    
-    # 尝试多种编码解码
+
+    # 尝试多种编码解码（需能解析为合法 XML，避免 utf-16 误匹配 utf-8）
     xml_text = None
-    for enc in ['utf-16', 'utf-8', 'gbk']:
+    last_xml_error = None
+    for enc in ['utf-8-sig', 'utf-16', 'utf-8', 'gbk']:
         try:
-            xml_text = raw_data.decode(enc)
-            if xml_text.startswith('\ufeff'):
-                xml_text = xml_text[1:]
+            candidate = raw_data.decode(enc)
+            if candidate.startswith('\ufeff'):
+                candidate = candidate[1:]
+            candidate = re.sub(r'<\?xml.*?\?>', '', candidate).strip()
+            ET.fromstring(candidate)
+            xml_text = candidate
             logger.info(f'文件编码识别成功: {enc}')
             break
-        except UnicodeDecodeError:
+        except (UnicodeDecodeError, ET.ParseError) as e:
+            last_xml_error = e
             continue
     if xml_text is None:
-        logger.error('无法识别文件编码')
-        return {"status": "error", "msg": "无法识别文件编码"}
-    
-    # 去除 XML 声明
-    xml_text = re.sub(r'<\?xml.*?\?>', '', xml_text).strip()
-    
-    # 尝试解析 XML
-    try:
-        root = ET.fromstring(xml_text)
-        logger.info('XML 解析成功')
-    except ET.ParseError as e:
-        # 可能是 ZIP 压缩的拓扑文件
-        logger.warning(f'XML 解析失败，尝试作为 ZIP 文件处理: {str(e)}')
+        # 可能是 ZIP 包装的拓扑
         try:
             with zipfile.ZipFile(file_path, 'r') as zip_ref:
-                logger.info(f'ZIP 文件包含文件: {zip_ref.namelist()}')
+                logger.info(f'按 ZIP 处理，包含: {zip_ref.namelist()}')
                 for name in zip_ref.namelist():
-                    if name.endswith('.xml'):
-                        raw_data = zip_ref.read(name)
-                        for enc in ['utf-16', 'utf-8', 'gbk']:
-                            try:
-                                xml_text = raw_data.decode(enc)
-                                logger.info(f'ZIP 内文件编码识别成功: {enc}')
-                                break
-                            except UnicodeDecodeError:
-                                continue
-                        xml_text = re.sub(r'<\?xml.*?\?>', '', xml_text).strip()
-                        root = ET.fromstring(xml_text)
-                        logger.info('ZIP 内 XML 解析成功')
+                    if not name.lower().endswith('.xml') and not name.lower().endswith('.topo'):
+                        continue
+                    zraw = zip_ref.read(name)
+                    for enc in ['utf-8-sig', 'utf-16', 'utf-8', 'gbk']:
+                        try:
+                            candidate = zraw.decode(enc)
+                            if candidate.startswith('\ufeff'):
+                                candidate = candidate[1:]
+                            candidate = re.sub(r'<\?xml.*?\?>', '', candidate).strip()
+                            ET.fromstring(candidate)
+                            xml_text = candidate
+                            logger.info(f'ZIP 内文件编码识别成功: {enc}')
+                            break
+                        except (UnicodeDecodeError, ET.ParseError):
+                            continue
+                    if xml_text:
                         break
         except zipfile.BadZipFile:
-            logger.error('文件不是有效的 ZIP 格式')
-            return {"status": "error", "msg": f"XML 解析失败: {str(e)}，且文件不是有效的 ZIP 格式"}
+            logger.error('无法识别文件编码或 XML 无效: %s', last_xml_error)
+            return {"status": "error", "msg": "无法识别文件编码或 XML 无效"}
         except Exception as e:
             logger.error(f'ZIP 处理异常: {str(e)}')
             return {"status": "error", "msg": f"ZIP 处理异常: {str(e)}"}
-    
-    if root is None:
-        logger.error('未能提取到 XML 根节点')
-        return {"status": "error", "msg": "未能提取到 XML 根节点"}
-    
-    # 查找所有设备节点（兼容多种标签名）
+
+    if xml_text is None:
+        logger.error('未能提取到有效 XML')
+        return {"status": "error", "msg": "未能提取到有效 XML"}
+
+    root = ET.fromstring(xml_text)
+    logger.info('XML 解析成功')
+    return _extract_topology_from_root(root)
+
+
+def _safe_float(value, default=None):
+    if value is None or value == '':
+        return default
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return default
+
+
+def _safe_int(value, default=None):
+    if value is None or value == '':
+        return default
+    try:
+        return int(float(str(value).strip()))
+    except (TypeError, ValueError):
+        return default
+
+
+def _build_device_interfaces(node):
+    """根据 eNSP slot/interface 展开接口列表，下标与 line 的 srcIndex/tarIndex 对应。"""
+    interfaces = []
+    index = 0
+
+    # 新式逐条接口（CE/NE/USG6000V 等）
+    for iface in node.findall('.//interface'):
+        # count 批量定义与逐条定义区分：有 count 走下面批量逻辑
+        if iface.get('count') is not None:
+            continue
+        itype = iface.get('type') or iface.get('interfacename') or iface.get('sztype') or 'Ethernet'
+        slot_i = _safe_int(iface.get('slotIndex'), 0) or 0
+        card_i = _safe_int(iface.get('cardIndex'), 0) or 0
+        if_i = _safe_int(iface.get('interfaceIndex'))
+        if if_i is None:
+            if_i = index
+        prefix = _iface_prefix(itype)
+        # 槽位型：GE1/0/0 ；普通：GE0/0/0
+        if slot_i:
+            name = f'{prefix}{slot_i}/{card_i}/{if_i}'
+        else:
+            name = f'{prefix}0/0/{if_i}'
+        interfaces.append({'index': index, 'name': name, 'type': itype})
+        index += 1
+
+    # 旧式 count 批量接口（AR/S 系列）
+    if not interfaces:
+        for iface in node.findall('.//interface'):
+            count = _safe_int(iface.get('count'), 0) or 0
+            if count <= 0:
+                continue
+            itype = iface.get('interfacename') or iface.get('sztype') or iface.get('type') or 'Ethernet'
+            prefix = _iface_prefix(itype)
+            for i in range(count):
+                # 与 eNSP 常见编号一致：GE0/0/0 起
+                name = f'{prefix}0/0/{i}' if prefix in ('GE', 'Ethernet', '10GE', 'XGE') else f'{prefix}0/0/{i}'
+                # Serial 也用 Serial0/0/0
+                interfaces.append({'index': index, 'name': name, 'type': itype})
+                index += 1
+
+    return interfaces
+
+
+def _iface_prefix(itype):
+    t = str(itype or '').upper()
+    if '10GE' in t or 'XGE' in t:
+        return '10GE'
+    if t in ('GE', 'GIGABITETHERNET') or 'GE' == t or t.startswith('GE'):
+        return 'GE'
+    if 'ETHERNET' in t or t == 'ETH':
+        return 'Ethernet'
+    if 'SERIAL' in t:
+        return 'Serial'
+    if 'ETH-TRUNK' in t or 'TRUNK' in t:
+        return 'Eth-Trunk'
+    return itype or 'Ethernet'
+
+
+def _iface_name_by_index(interfaces, idx):
+    if idx is None:
+        return None
+    for item in interfaces or []:
+        if item.get('index') == idx:
+            return item.get('name')
+    # 兜底：按下标直接取
+    if isinstance(idx, int) and 0 <= idx < len(interfaces or []):
+        return interfaces[idx].get('name')
+    return f'if{idx}'
+
+
+def _extract_topology_from_root(root):
+    """从 eNSP topo XML 提取设备、坐标、链路与标签。"""
     nodes = root.findall('.//dev') + root.findall('.//Device') + root.findall('.//node')
     logger.info(f'找到 {len(nodes)} 个设备节点')
     if not nodes:
         devices_node = root.find('.//devices')
         if devices_node is not None:
-            nodes = devices_node.findall('dev') + devices_node.findall('Device')
+            nodes = list(devices_node.findall('dev')) + list(devices_node.findall('Device'))
             logger.info(f'从 devices 节点找到 {len(nodes)} 个设备节点')
-    
+
     if not nodes:
         logger.error('文件中未找到任何设备节点')
         return {"status": "error", "msg": "文件中未找到任何设备节点"}
-    
-    for node in nodes:
+
+    all_devices = []
+    console_devices = []
+    device_if_map = {}
+    for idx, node in enumerate(nodes):
         dev_name = node.get('name', 'Unknown')
         dev_type = node.get('model') or node.get('type', 'Unknown')
-        # 兼容多种端口属性名
         port_str = node.get('com_port') or node.get('cxPort') or node.get('console') or node.get('port')
-        if port_str and port_str != "0":
-            try:
-                port_int = int(port_str)
-                devices.append({
-                    'name': dev_name,
-                    'type': dev_type,
-                    'port': port_int
-                })
-                logger.info(f'添加设备: {dev_name} (类型: {dev_type}, 端口: {port_int})')
-            except ValueError:
-                logger.warning(f'端口号格式错误: {port_str}')
-                continue
-    
-    if not devices:
+        port_int = _safe_int(port_str, 0) or 0
+        cx = _safe_float(node.get('cx'))
+        cy = _safe_float(node.get('cy'))
+        if cx is None:
+            cx = _safe_float(node.get('edit_left'))
+        if cy is None:
+            cy = _safe_float(node.get('edit_top'))
+        if cx is None:
+            cx = 120.0 + (idx % 6) * 160.0
+        if cy is None:
+            cy = 120.0 + (idx // 6) * 140.0
+
+        dev_id = node.get('id') or f'dev-{idx}-{dev_name}'
+        interfaces = _build_device_interfaces(node)
+        device_if_map[dev_id] = interfaces
+        item = {
+            'id': dev_id,
+            'name': dev_name,
+            'type': dev_type,
+            'port': port_int if port_int else None,
+            'cx': cx,
+            'cy': cy,
+            'configurable': bool(port_int and port_int != 0),
+            'interfaces': interfaces
+        }
+        all_devices.append(item)
+        if item['configurable']:
+            console_devices.append({
+                'id': dev_id,
+                'name': dev_name,
+                'type': dev_type,
+                'port': port_int,
+                'cx': cx,
+                'cy': cy,
+                'interfaces': interfaces
+            })
+            logger.info(f'添加可配置设备: {dev_name} (类型: {dev_type}, 端口: {port_int}, 接口数: {len(interfaces)})')
+
+    if not console_devices:
         logger.error('未找到包含有效控制台端口（非0）的网络设备')
         return {"status": "error", "msg": "未找到包含有效控制台端口（非0）的网络设备"}
-    
-    logger.info(f'拓扑解析完成，共找到 {len(devices)} 个设备')
-    return {"status": "success", "data": devices}
+
+    # 链路：兼容 <line> 与 <link>
+    links = []
+    line_nodes = root.findall('.//line') + root.findall('.//Line') + root.findall('.//link')
+    for line in line_nodes:
+        src = line.get('srcDeviceID') or line.get('src') or line.get('source')
+        dst = line.get('destDeviceID') or line.get('dst') or line.get('dest') or line.get('destination')
+        if not src or not dst:
+            src_el = line.find('.//source/device')
+            dst_el = line.find('.//destination/device')
+            if src_el is not None and src_el.text:
+                src = src_el.text.strip()
+            if dst_el is not None and dst_el.text:
+                dst = dst_el.text.strip()
+        if not src or not dst:
+            continue
+        pair = line.find('.//interfacePair')
+        media = 'Copper'
+        src_index = None
+        tar_index = None
+        if pair is not None:
+            media = pair.get('lineName') or media
+            src_index = _safe_int(pair.get('srcIndex'))
+            tar_index = _safe_int(pair.get('tarIndex'))
+        src_if = _iface_name_by_index(device_if_map.get(src), src_index)
+        dest_if = _iface_name_by_index(device_if_map.get(dst), tar_index)
+        links.append({
+            'src_id': src,
+            'dest_id': dst,
+            'media': media,
+            'src_index': src_index,
+            'tar_index': tar_index,
+            'src_if': src_if,
+            'dest_if': dest_if
+        })
+
+    # 文本标注（可选）
+    labels = []
+    for tip in root.findall('.//txttip') + root.findall('.//Txttip'):
+        content = tip.get('content') or ''
+        if not content.strip():
+            continue
+        labels.append({
+            'text': content.replace('\r\n', '\n').replace('\r', '\n'),
+            'left': _safe_float(tip.get('left'), 0),
+            'top': _safe_float(tip.get('top'), 0),
+            'right': _safe_float(tip.get('right'), 0),
+            'bottom': _safe_float(tip.get('bottom'), 0)
+        })
+
+    logger.info(
+        f'拓扑解析完成：可配置设备 {len(console_devices)}，全部节点 {len(all_devices)}，链路 {len(links)}'
+    )
+    return {
+        "status": "success",
+        "data": console_devices,
+        "topology": {
+            "devices": all_devices,
+            "links": links,
+            "labels": labels
+        }
+    }
 
 # ========== 设备类型分类 ==========
 SWITCH_TYPES = {
@@ -151,11 +332,24 @@ WLAN_TYPES = {
 
 DEVICE_TECH_MAP = {
     'switch': ['vlan', 'stp', 'eth_trunk', 'dhcp', 'virtual_interface', 'acl', 'vrrp'],
-    'l3_switch': ['vlan', 'stp', 'eth_trunk', 'dhcp', 'virtual_interface', 'acl', 'vrrp', 'static_route', 'ospf', 'rip'],
-    'router': ['interface_ip', 'static_route', 'rip', 'ospf', 'bgp', 'isis', 'dhcp', 'virtual_interface', 'acl', 'nat', 'vrrp', 'eth_trunk'],
-    'firewall': ['interface_ip', 'static_route', 'ospf', 'bgp', 'acl', 'nat', 'dhcp', 'virtual_interface', 'vrrp'],
+    'l3_switch': [
+        'interface_ip', 'vlan', 'stp', 'eth_trunk', 'dhcp', 'virtual_interface',
+        'acl', 'vrrp', 'static_route', 'ospf', 'rip'
+    ],
+    'router': [
+        'interface_ip', 'static_route', 'rip', 'ospf', 'bgp', 'isis', 'dhcp',
+        'virtual_interface', 'acl', 'nat', 'vrrp', 'eth_trunk'
+    ],
+    'firewall': [
+        'interface_ip', 'static_route', 'ospf', 'bgp', 'acl', 'nat', 'dhcp',
+        'virtual_interface', 'vrrp', 'firewall_policy'
+    ],
     'wlan_ac': ['vlan', 'stp', 'dhcp', 'virtual_interface', 'acl', 'wlan'],
-    'unknown': ['interface_ip', 'vlan', 'dhcp', 'virtual_interface', 'eth_trunk', 'stp', 'static_route', 'rip', 'ospf', 'bgp', 'isis', 'acl', 'nat', 'vrrp', 'wlan']
+    'unknown': [
+        'interface_ip', 'vlan', 'dhcp', 'virtual_interface', 'eth_trunk', 'stp',
+        'static_route', 'rip', 'ospf', 'bgp', 'isis', 'acl', 'nat', 'vrrp',
+        'wlan', 'firewall_policy'
+    ]
 }
 
 L3_SWITCH_TYPES = {
@@ -204,449 +398,27 @@ def get_available_techs(dev_type):
     category = classify_device(dev_type)
     return DEVICE_TECH_MAP.get(category, DEVICE_TECH_MAP['unknown'])
 
-# ========== 2. 配置命令生成器（安全参数获取） ==========
-def config_interface_ip(params):
-    intf = params.get('intf_name', '')
-    ip = params.get('ip_address', '')
-    mask = params.get('mask', '')
-    desc = params.get('intf_desc', '')
-    shutdown = params.get('intf_shutdown', 'undo_shutdown')
-    dev_cat = params.get('_device_category', 'unknown')
-    if not intf or not ip or not mask:
-        return "// 错误：接口名、IP地址、掩码不能为空"
-    cmd = "system-view\n"
-    cmd += f"interface {intf}\n"
-    intf_lower = intf.lower()
-    if dev_cat in ('switch', 'l3_switch') and not intf_lower.startswith('vlanif') and not intf_lower.startswith('loopback') and not intf_lower.startswith('null'):
-        cmd += " undo portswitch\n"
-    if desc:
-        cmd += f" description {desc}\n"
-    cmd += f" ip address {ip} {mask}\n"
-    if shutdown == 'shutdown':
-        cmd += " shutdown\n"
-    else:
-        cmd += " undo shutdown\n"
-    cmd += "quit\nquit\n"
-    return cmd
+# ========== 2. 配置命令生成器（generators 包） ==========
+from generators import CONFIG_GENERATORS, generate_annotated
 
-def config_vlan(params):
-    action = params.get('vlan_action', 'create_and_assign')
-    vlan_id = params.get('vlan_id', '')
-    vlan_name = params.get('vlan_name', '')
-    vlan_desc = params.get('vlan_desc', '')
-    interface = params.get('interface', '')
-    link_type = params.get('link_type', 'access').lower()
-    
-    if not vlan_id:
-        return "// 错误：VLAN ID 不能为空"
-    
-    cmd = "system-view\n"
-    
-    if action in ('create', 'create_and_assign'):
-        vlan_ids = [v.strip() for v in vlan_id.replace('，', ',').split(',') if v.strip()]
-        if len(vlan_ids) > 1:
-            cmd += f"vlan batch {' '.join(vlan_ids)}\n"
-        else:
-            cmd += f"vlan {vlan_id}\n"
-            if vlan_name:
-                cmd += f" name {vlan_name}\n"
-            if vlan_desc:
-                cmd += f" description {vlan_desc}\n"
-            cmd += "quit\n"
-    
-    if action in ('assign', 'create_and_assign'):
-        if not interface:
-            return "// 错误：接口名不能为空"
-        else:
-            cmd += f"interface {interface}\n"
-            cmd += f" port link-type {link_type}\n"
-            if link_type == 'access':
-                pvid = params.get('pvid', vlan_id.split(',')[0].strip())
-                cmd += f" port default vlan {pvid}\n"
-            elif link_type == 'trunk':
-                pvid = params.get('pvid', '1')
-                if pvid != '1':
-                    cmd += f" port trunk pvid vlan {pvid}\n"
-                allowed = params.get('trunk_allowed_vlans', vlan_id.split(',')[0].strip())
-                cmd += f" port trunk allow-pass vlan {allowed}\n"
-            elif link_type == 'hybrid':
-                pvid = params.get('pvid', vlan_id.split(',')[0].strip())
-                cmd += f" port hybrid pvid vlan {pvid}\n"
-                untagged = params.get('hybrid_untagged_vlans', vlan_id.split(',')[0].strip())
-                tagged = params.get('hybrid_tagged_vlans', '')
-                cmd += f" port hybrid untagged vlan {untagged}\n"
-                if tagged:
-                    cmd += f" port hybrid tagged vlan {tagged}\n"
-            cmd += "quit\n"
-    
-    cmd += "quit\n"
-    return cmd
+# 兼容旧引用名
+config_interface_ip = CONFIG_GENERATORS['interface_ip']
+config_vlan = CONFIG_GENERATORS['vlan']
+config_dhcp = CONFIG_GENERATORS['dhcp']
+config_virtual_interface = CONFIG_GENERATORS['virtual_interface']
+config_eth_trunk = CONFIG_GENERATORS['eth_trunk']
+config_stp = CONFIG_GENERATORS['stp']
+config_static_route = CONFIG_GENERATORS['static_route']
+config_rip = CONFIG_GENERATORS['rip']
+config_ospf = CONFIG_GENERATORS['ospf']
+config_bgp = CONFIG_GENERATORS['bgp']
+config_isis = CONFIG_GENERATORS['isis']
+config_acl = CONFIG_GENERATORS['acl']
+config_nat = CONFIG_GENERATORS['nat']
+config_vrrp = CONFIG_GENERATORS['vrrp']
+config_wlan = CONFIG_GENERATORS['wlan']
+config_firewall_policy = CONFIG_GENERATORS['firewall_policy']
 
-def config_dhcp(params):
-    mode = params.get('mode', 'interface')
-    dev_cat = params.get('_device_category', 'unknown')
-    if mode == 'interface':
-        interface = params.get('interface', '')
-        dns = params.get('dns', '')
-        if not interface or not dns:
-            return "// 错误：接口名和DNS不能为空"
-        cmd = f"""system-view
-dhcp enable
-interface {interface}
- dhcp select interface
- dhcp server dns-list {dns}
-"""
-        if dev_cat in ('switch', 'l3_switch'):
-            cmd += " undo shutdown\n"
-        cmd += "quit\nquit\n"
-        return cmd
-    else:
-        pool = params.get('pool_name', '')
-        gateway = params.get('gateway', '')
-        network = params.get('network', '')
-        mask = params.get('mask', '')
-        dns = params.get('dns', '')
-        interface = params.get('interface', '')
-        if not all([pool, gateway, network, mask, dns, interface]):
-            return "// 错误：全局地址池参数不完整"
-        cmd = f"""system-view
-dhcp enable
-ip pool {pool}
- gateway-list {gateway}
- network {network} mask {mask}
- dns-list {dns}
- excluded-ip-address {gateway}
- quit
-interface {interface}
- dhcp select global
-"""
-        if dev_cat in ('switch', 'l3_switch'):
-            cmd += " undo shutdown\n"
-        cmd += " quit\nquit\n"
-        return cmd
-
-def config_virtual_interface(params):
-    vif_type = params.get('vif_type', 'vlanif')
-    ip = params.get('ip', '')
-    mask = params.get('mask', '')
-    if not ip or not mask:
-        return "// 错误：IP地址和掩码不能为空"
-    if vif_type == 'vlanif':
-        vlan_id = params.get('vlan_id', '')
-        if not vlan_id:
-            return "// 错误：Vlanif需要VLAN ID"
-        return f"""system-view
-interface Vlanif{vlan_id}
- ip address {ip} {mask}
- undo shutdown
-quit
-quit
-"""
-    else:
-        loop_id = params.get('loopback_id', '')
-        if not loop_id:
-            return "// 错误：Loopback需要ID"
-        return f"""system-view
-interface LoopBack{loop_id}
- ip address {ip} {mask}
-quit
-quit
-"""
-
-def config_eth_trunk(params):
-    trunk_id = params.get('trunk_id', '')
-    members = params.get('member_interfaces', '')
-    mode = params.get('mode', 'manual')
-    if not trunk_id or not members:
-        return "// 错误：Trunk ID和成员接口不能为空"
-    cmd = f"""system-view
-interface Eth-Trunk{trunk_id}
- quit
-"""
-    for member in members.split(','):
-        member = member.strip()
-        if member:
-            cmd += f"""interface {member}
- eth-trunk {trunk_id}
- quit
-"""
-    if mode == 'lacp':
-        cmd += f"interface Eth-Trunk{trunk_id}\n mode lacp\n quit\n"
-    cmd += "quit\n"
-    return cmd
-
-def config_stp(params):
-    mode = params.get('stp_mode', 'stp').lower()
-    cmd = "system-view\n"
-    if mode == 'stp':
-        cmd += "stp mode stp\n"
-    elif mode == 'rstp':
-        cmd += "stp mode rstp\n"
-    else:
-        region = params.get('region_name', '')
-        instance = params.get('instance_id', '')
-        vlan_range = params.get('vlan_range', '')
-        if not region or not instance or not vlan_range:
-            return "// 错误：MSTP需要区域名、实例ID和VLAN范围"
-        cmd += f"""stp mode mstp
-stp region-configuration
- region-name {region}
- instance {instance} vlan {vlan_range}
- active region-configuration
-quit
-"""
-    priority = params.get('priority', '')
-    if priority:
-        cmd += f"stp priority {priority}\n"
-    cmd += "quit\n"
-    return cmd
-
-def config_static_route(params):
-    dest = params.get('dest_network', '')
-    mask = params.get('mask', '')
-    if not dest or not mask:
-        return "// 错误：目的网络和掩码不能为空"
-    next_hop = params.get('next_hop', '').strip()
-    out_intf = params.get('out_interface', '').strip()
-    if next_hop:
-        return f"""system-view
-ip route-static {dest} {mask} {next_hop}
-quit
-"""
-    elif out_intf:
-        return f"""system-view
-ip route-static {dest} {mask} {out_intf}
-quit
-"""
-    else:
-        return "// 错误：请填写下一跳IP或出接口"
-
-def config_rip(params):
-    proc = params.get('process_id', '1')
-    network = params.get('network', '')
-    if not network:
-        return "// 错误：宣告网络不能为空"
-    return f"""system-view
-rip {proc}
- version 2
- undo summary
- network {network}
- quit
-quit
-"""
-
-def config_ospf(params):
-    proc = params.get('process_id', '1')
-    rid = params.get('router_id', '')
-    area = params.get('area_id', '0')
-    network = params.get('network', '')
-    wildcard = params.get('wildcard_mask', '')
-    area_type = params.get('area_type', 'normal')
-    silent_intf = params.get('silent_intf', '')
-    if not rid or not network or not wildcard:
-        return "// 错误：Router ID、宣告网段、反掩码不能为空"
-    cmd = f"""system-view
-ospf {proc} router-id {rid}
- area {area}
-"""
-    if area_type == 'stub':
-        cmd += "  stub\n"
-    elif area_type == 'nssa':
-        cmd += "  nssa\n"
-    cmd += f"  network {network} {wildcard}\n"
-    cmd += " quit\n"
-    if silent_intf:
-        for intf in silent_intf.replace('，', ',').split(','):
-            intf = intf.strip()
-            if intf:
-                cmd += f" silent-interface {intf}\n"
-    cmd += "quit\nquit\n"
-    return cmd
-
-def config_bgp(params):
-    as_num = params.get('as_number', '')
-    rid = params.get('router_id', '')
-    peer_ip = params.get('peer_ip', '')
-    peer_as = params.get('peer_as', '')
-    network = params.get('network', '')
-    mask = params.get('mask', '')
-    if not all([as_num, rid, peer_ip, peer_as, network, mask]):
-        return "// 错误：BGP参数不完整"
-    return f"""system-view
-bgp {as_num}
- router-id {rid}
- peer {peer_ip} as-number {peer_as}
- network {network} mask {mask}
- quit
-quit
-"""
-
-def config_isis(params):
-    proc = params.get('process_id', '1')
-    net = params.get('net_entity', '')
-    interface = params.get('interface', '')
-    if not net or not interface:
-        return "// 错误：NET实体和接口不能为空"
-    return f"""system-view
-isis {proc}
- network-entity {net}
- quit
-interface {interface}
- isis enable {proc}
- quit
-quit
-"""
-
-def config_acl(params):
-    acl_type = params.get('acl_type', 'standard')
-    acl_num = params.get('acl_num', '')
-    rule_id = params.get('rule_id', '')
-    src_ip = params.get('src_ip', '')
-    src_wild = params.get('src_wildcard', '')
-    action = params.get('acl_action', 'permit')
-    if not acl_num or not rule_id or not src_ip or not src_wild:
-        return "// 错误：ACL编号、规则ID、源IP、反掩码不能为空"
-    if acl_type == 'standard':
-        return f"""system-view
-acl {acl_num}
- rule {rule_id} {action} source {src_ip} {src_wild}
- quit
-quit
-"""
-    else:
-        protocol = params.get('protocol', 'ip')
-        dst_ip = params.get('dst_ip', '')
-        dst_wild = params.get('dst_wildcard', '')
-        dst_port = params.get('dst_port', '')
-        if not dst_ip or not dst_wild:
-            return "// 错误：扩展ACL需要目的IP和反掩码"
-        cmd = f"""system-view
-acl {acl_num}
-"""
-        if dst_port:
-            cmd += f" rule {rule_id} {action} {protocol} source {src_ip} {src_wild} destination {dst_ip} {dst_wild} {dst_port}\n"
-        else:
-            cmd += f" rule {rule_id} {action} {protocol} source {src_ip} {src_wild} destination {dst_ip} {dst_wild}\n"
-        cmd += " quit\nquit\n"
-        return cmd
-
-def config_nat(params):
-    acl_num = params.get('acl_num', '')
-    src_net = params.get('src_network', '')
-    src_wild = params.get('src_wildcard', '')
-    out_intf = params.get('out_interface', '')
-    if not all([acl_num, src_net, src_wild, out_intf]):
-        return "// 错误：ACL编号、源网络、反掩码、出接口不能为空"
-    return f"""system-view
-acl {acl_num}
- rule permit source {src_net} {src_wild}
- quit
-interface {out_intf}
- nat outbound {acl_num}
- quit
-quit
-"""
-
-def config_vrrp(params):
-    interface = params.get('interface', '')
-    vrid = params.get('vrid', '')
-    vip = params.get('virtual_ip', '')
-    priority = params.get('priority', '100')
-    preempt = params.get('preempt_mode', 'enable')
-    delay = params.get('preempt_delay', '0')
-    auth_mode = params.get('auth_mode', '')
-    auth_key = params.get('auth_key', '')
-    if not interface or not vrid or not vip:
-        return "// 错误：接口、VRID、虚拟IP不能为空"
-    cmd = f"""system-view
-interface {interface}
- vrrp vrid {vrid} virtual-ip {vip}
-"""
-    if priority and priority != '100':
-        cmd += f" vrrp vrid {vrid} priority {priority}\n"
-    if preempt == 'disable':
-        cmd += f" vrrp vrid {vrid} preempt-mode disable\n"
-    elif delay and delay != '0':
-        cmd += f" vrrp vrid {vrid} preempt-mode timer delay {delay}\n"
-    if auth_mode and auth_key:
-        cmd += f" vrrp vrid {vrid} authentication-mode {auth_mode} {auth_key}\n"
-    cmd += " quit\nquit\n"
-    return cmd
-
-def config_wlan(params):
-    cmd = "system-view\n"
-    src_intf = params.get('ac_source_interface', '')
-    if src_intf:
-        cmd += f"capwap source interface {src_intf}\n"
-    cmd += "wlan\n"
-    domain = params.get('domain_profile_name', '')
-    if domain:
-        cmd += f" regulatory-domain-profile name {domain}\n quit\n"
-    ssid_profile = params.get('ssid_profile_name', '')
-    ssid_name = params.get('ssid_name', '')
-    if ssid_profile and ssid_name:
-        cmd += f" ssid-profile name {ssid_profile}\n  ssid {ssid_name}\n quit\n"
-    sec_profile = params.get('security_profile_name', '')
-    sec_mode = params.get('security_mode', 'open')
-    if sec_profile:
-        cmd += f" security-profile name {sec_profile}\n"
-        if sec_mode == 'psk':
-            psk = params.get('psk_password', '')
-            if psk:
-                cmd += f"  security wpa2 psk pass-phrase {psk} aes\n"
-            else:
-                cmd += f"  security wpa2 psk aes\n"
-        else:
-            cmd += f"  security open\n"
-        cmd += " quit\n"
-    vap_profile = params.get('vap_profile_name', '')
-    svlan = params.get('service_vlan', '')
-    if vap_profile and svlan:
-        cmd += f" vap-profile name {vap_profile}\n"
-        cmd += f"  forward-mode tunnel\n"
-        cmd += f"  service-vlan vlan-id {svlan}\n"
-        if ssid_profile:
-            cmd += f"  ssid-profile {ssid_profile}\n"
-        if sec_profile:
-            cmd += f"  security-profile {sec_profile}\n"
-        cmd += " quit\n"
-    ap_group = params.get('ap_group_name', '')
-    if ap_group and vap_profile:
-        cmd += f" ap-group name {ap_group}\n"
-        cmd += f"  vap-profile {vap_profile} wlan 1 radio 0\n"
-        cmd += f"  vap-profile {vap_profile} wlan 1 radio 1\n"
-        cmd += " quit\n"
-    
-    # 添加 AP 功能
-    ap_mac = params.get('ap_mac', '')
-    ap_name = params.get('ap_name', '')
-    if ap_mac and ap_name:
-        cmd += f" ap-id 0 ap-mac {ap_mac}\n"
-        cmd += f"  ap-name {ap_name}\n"
-        if ap_group:
-            cmd += f"  ap-group {ap_group}\n"
-        cmd += " quit\n"
-    
-    cmd += "quit\nreturn\n"
-    return cmd
-
-CONFIG_GENERATORS = {
-    "interface_ip": config_interface_ip,
-    "vlan": config_vlan,
-    "dhcp": config_dhcp,
-    "virtual_interface": config_virtual_interface,
-    "eth_trunk": config_eth_trunk,
-    "stp": config_stp,
-    "static_route": config_static_route,
-    "rip": config_rip,
-    "ospf": config_ospf,
-    "bgp": config_bgp,
-    "isis": config_isis,
-    "acl": config_acl,
-    "nat": config_nat,
-    "vrrp": config_vrrp,
-    "wlan": config_wlan,
-}
 
 def validate_params(tech, params):
     """验证配置参数"""
@@ -687,14 +459,21 @@ def validate_params(tech, params):
                 if mask_num < 0 or mask_num > 32:
                     return {"valid": False, "error": "掩码范围应在0-32之间"}
     elif tech == 'vlan':
-        action = params.get('vlan_action', 'create_and_assign')
-        if action in ('assign', 'create_and_assign'):
-            required = ['vlan_id', 'interface']
-        else:
-            required = ['vlan_id']
-        # 验证VLAN ID范围
-        if 'vlan_id' in params:
-            vlan_ids = [v.strip() for v in params['vlan_id'].replace('，', ',').split(',') if v.strip()]
+        # 兼容旧前端 vlan_action
+        operation = params.get('vlan_operation')
+        if not operation:
+            action = params.get('vlan_action', 'full')
+            operation = {
+                'create': 'create',
+                'assign': 'port_config',
+                'create_and_assign': 'full',
+            }.get(action, action if action in ('create', 'port_config', 'full') else 'full')
+        vlan_id = params.get('vlan_id') or params.get('trunk_allowed_vlans')
+
+        if operation in ('create', 'full'):
+            if not vlan_id:
+                return {"valid": False, "error": "VLAN ID不能为空"}
+            vlan_ids = [v.strip() for v in str(vlan_id).replace('，', ',').split(',') if v.strip()]
             for vid in vlan_ids:
                 try:
                     vid_num = int(vid)
@@ -702,6 +481,15 @@ def validate_params(tech, params):
                         return {"valid": False, "error": "VLAN ID范围应在1-4094之间"}
                 except ValueError:
                     return {"valid": False, "error": "VLAN ID格式错误"}
+
+        if operation in ('port_config', 'full'):
+            if not params.get('interface') and not params.get('batch_ports'):
+                return {"valid": False, "error": "接口名不能为空"}
+            link_type = params.get('link_type', 'access')
+            if link_type in ('access', 'trunk') and operation == 'port_config' and not vlan_id:
+                return {"valid": False, "error": "端口配置需要指定 VLAN"}
+
+        required = []
     elif tech == 'dhcp':
         mode = params.get('mode', 'interface')
         if mode == 'interface':
@@ -729,23 +517,37 @@ def validate_params(tech, params):
         else:
             required = ['stp_mode']
     elif tech == 'static_route':
-        required = ['dest_network', 'mask']
-        if not params.get('next_hop') and not params.get('out_interface'):
-            logger.error('静态路由需要下一跳IP或出接口')
-            return {"valid": False, "error": "静态路由需要下一跳IP或出接口"}
+        if params.get('routes'):
+            required = []
+        else:
+            required = ['dest_network', 'mask']
+            if not params.get('next_hop') and not params.get('out_interface'):
+                logger.error('静态路由需要下一跳IP或出接口')
+                return {"valid": False, "error": "静态路由需要下一跳IP或出接口"}
     elif tech == 'rip':
-        required = ['network']
+        if params.get('networks') or params.get('network'):
+            required = []
+        else:
+            required = ['network']
     elif tech == 'ospf':
-        required = ['router_id', 'network', 'wildcard_mask']
-        # 验证Router ID格式
-        if 'router_id' in params:
+        if params.get('networks'):
+            required = ['router_id']
+        else:
+            required = ['router_id', 'network', 'wildcard_mask']
+        if 'router_id' in params and params['router_id']:
             rid = params['router_id']
             if not re.match(r'^\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}$', rid):
                 return {"valid": False, "error": "Router ID格式错误"}
     elif tech == 'bgp':
-        required = ['as_number', 'router_id', 'peer_ip', 'peer_as', 'network', 'mask']
-        # 验证AS号范围
-        if 'as_number' in params:
+        if params.get('peers') or params.get('networks'):
+            required = ['as_number', 'router_id']
+            if not params.get('peers') and not (params.get('peer_ip') and params.get('peer_as')):
+                return {"valid": False, "error": "至少配置一个 BGP 邻居"}
+            if not params.get('networks') and not (params.get('network') and params.get('mask')):
+                return {"valid": False, "error": "至少宣告一个网段"}
+        else:
+            required = ['as_number', 'router_id', 'peer_ip', 'peer_as', 'network', 'mask']
+        if 'as_number' in params and params['as_number']:
             try:
                 as_num = int(params['as_number'])
                 if as_num < 1 or as_num > 65535:
@@ -753,15 +555,17 @@ def validate_params(tech, params):
             except ValueError:
                 return {"valid": False, "error": "AS号格式错误"}
     elif tech == 'isis':
-        required = ['net_entity', 'interface']
+        if params.get('interfaces'):
+            required = ['net_entity']
+        else:
+            required = ['net_entity', 'interface']
     elif tech == 'acl':
         acl_type = params.get('acl_type', 'standard')
         if acl_type == 'standard':
             required = ['acl_num', 'rule_id', 'src_ip', 'src_wildcard']
         else:
             required = ['acl_num', 'rule_id', 'src_ip', 'src_wildcard', 'dst_ip', 'dst_wildcard']
-        # 验证ACL编号范围
-        if 'acl_num' in params:
+        if 'acl_num' in params and params['acl_num']:
             try:
                 acl_num = int(params['acl_num'])
                 if not ((1000 <= acl_num <= 1999) or (2000 <= acl_num <= 2999) or (3000 <= acl_num <= 3999) or (4000 <= acl_num <= 4999)):
@@ -769,11 +573,14 @@ def validate_params(tech, params):
             except ValueError:
                 return {"valid": False, "error": "ACL编号格式错误"}
     elif tech == 'nat':
-        required = ['acl_num', 'src_network', 'src_wildcard', 'out_interface']
+        nat_mode = params.get('nat_mode', 'easyip')
+        if nat_mode == 'easyip':
+            required = ['acl_num', 'src_network', 'src_wildcard', 'out_interface']
+        else:
+            required = ['out_interface', 'protocol', 'global_port', 'inner_ip', 'inner_port']
     elif tech == 'vrrp':
         required = ['interface', 'vrid', 'virtual_ip']
-        # 验证VRID范围
-        if 'vrid' in params:
+        if 'vrid' in params and params['vrid']:
             try:
                 vrid = int(params['vrid'])
                 if vrid < 1 or vrid > 255:
@@ -781,7 +588,18 @@ def validate_params(tech, params):
             except ValueError:
                 return {"valid": False, "error": "VRID格式错误"}
     elif tech == 'wlan':
-        required = []
+        required = [
+            'ssid_profile_name', 'ssid_name', 'security_profile_name',
+            'vap_profile_name', 'service_vlan', 'ap_group_name'
+        ]
+        sec_mode = params.get('security_mode', 'wpa2_psk')
+        if sec_mode in ('psk', 'wpa2_psk', 'wpa3_sae', 'wpa3') and not params.get('psk_password'):
+            return {"valid": False, "error": "加密模式需要填写密码"}
+    elif tech == 'firewall_policy':
+        if params.get('trust_interface') or params.get('untrust_interface') or params.get('rule_only'):
+            required = ['rule_name'] if params.get('rule_only') else []
+        else:
+            required = ['trust_interface', 'untrust_interface']
     else:
         required = []
     
@@ -793,140 +611,58 @@ def validate_params(tech, params):
     logger.info('参数验证通过')
     return {"valid": True, "error": None}
 
-def generate_config(tech, params, device_category='unknown', preview=False):
-    logger.info(f'开始生成配置: 技术={tech}, 参数={params}, 设备类别={device_category}, 预览={preview}')
-    
-    # 验证参数
+
+def generate_config(tech, params, device_category='unknown', preview=False, with_annotations=False):
+    """生成配置命令。with_annotations=True 时返回 dict，否则返回命令字符串（兼容旧调用）。"""
+    logger.info(
+        f'开始生成配置: 技术={tech}, 参数={params}, 设备类别={device_category}, '
+        f'预览={preview}, 注解={with_annotations}'
+    )
+
     validation = validate_params(tech, params)
     if not validation["valid"]:
-        return f"// 错误：{validation['error']}"
-    
-    params['_device_category'] = device_category
-    result = CONFIG_GENERATORS[tech](params)
-    logger.info(f'配置生成成功，命令行数: {len(result.splitlines())}')
-    
+        err = f"// 错误：{validation['error']}"
+        if with_annotations:
+            return {
+                'text': err + '\n',
+                'annotations': [{'cmd': err, 'explain': '参数校验失败'}],
+                'commands': [],
+                'error': validation['error'],
+            }
+        return err
+
+    result = generate_annotated(tech, params, device_category)
+    text = result['text']
+    if text.lstrip().startswith('// 错误'):
+        if with_annotations:
+            result['error'] = text.replace('// 错误：', '').strip()
+            return result
+        return text.strip() if not text.endswith('\n') else text.rstrip('\n')
+
+    logger.info(f'配置生成成功，命令行数: {len(result["commands"])}')
+
     if preview:
-        # 添加预览标记
-        return f"// 预览模式\n{result}"
-    
-    return result
+        text = f"// 预览模式\n{text}"
+        result = dict(result)
+        result['text'] = text
 
-# ========== 3. Socket 通信辅助函数 ==========
-PROMPT_PATTERN = re.compile(r'[<\[][^\s\]>]+[>\]]')
+    if with_annotations:
+        return result
+    return text
 
-def _is_prompt_line(line):
-    stripped = line.strip()
-    if not stripped:
-        return False
-    if PROMPT_PATTERN.search(stripped):
-        return True
-    if stripped.endswith('#') or stripped.endswith('>'):
-        return True
-    return False
-
-def _is_prompt_at_user_view(client):
-    client.sendall(b"\n")
-    time.sleep(0.2)
-    output = _handle_more_prompt(client, timeout=2)
-    lines = output.strip().split('\n') if output.strip() else []
-    if lines:
-        last_line = lines[-1].strip()
-        return last_line.startswith('<') and not '#' in last_line
-    return False
-
-def _wait_for_prompt(client, timeout=8):
-    output = b""
-    client.settimeout(timeout)
-    start = time.time()
-    while time.time() - start < timeout:
-        try:
-            chunk = client.recv(4096)
-            if not chunk:
-                break
-            output += chunk
-            text = output.decode('ascii', errors='ignore')
-            lines = text.split('\n')
-            if lines and _is_prompt_line(lines[-1]):
-                break
-        except socket.timeout:
-            break
-    return output.decode('ascii', errors='ignore')
-
-def _flush_buffer(client, timeout=1):
-    client.settimeout(timeout)
-    try:
-        while True:
-            chunk = client.recv(4096)
-            if not chunk:
-                break
-            text = chunk.decode('ascii', errors='ignore')
-            if '---- More ----' in text:
-                client.sendall(b" ")
-                time.sleep(0.05)
-    except socket.timeout:
-        pass
-
-def _handle_more_prompt(client, output_so_far=b'', timeout=8):
-    output = output_so_far
-    client.settimeout(timeout)
-    start = time.time()
-    while time.time() - start < timeout:
-        try:
-            chunk = client.recv(4096)
-            if not chunk:
-                break
-            output += chunk
-            text = output.decode('ascii', errors='ignore')
-            if '---- More ----' in text:
-                client.sendall(b" ")
-                time.sleep(0.05)
-                continue
-            lines = text.strip().split('\n')
-            if lines and _is_prompt_line(lines[-1]):
-                break
-        except socket.timeout:
-            break
-    return output.decode('ascii', errors='ignore')
-
-def _send_and_wait(client, cmd, timeout=8):
-    client.sendall(cmd.encode('ascii') + b"\n")
-    return _handle_more_prompt(client, timeout=timeout)
-
-def _ensure_user_view(client):
-    client.sendall(b"\n")
-    time.sleep(0.2)
-    output = _handle_more_prompt(client, timeout=3)
-    lines = output.strip().split('\n') if output.strip() else ['']
-    last_line = lines[-1] if lines else ''
-    if _is_prompt_line(last_line) and not last_line.strip().startswith('<'):
-        for _ in range(5):
-            client.sendall(b"quit\n")
-            time.sleep(0.1)
-            out = _handle_more_prompt(client, timeout=2)
-            last = out.strip().split('\n')[-1] if out.strip() else ''
-            if last.strip().startswith('<') or last.strip().endswith('>'):
-                break
-    _flush_buffer(client)
-
-def send_command(client, cmd, wait_prompt=True, timeout=5):
-    if cmd:
-        client.sendall(cmd.encode('ascii') + b"\n")
-    if not wait_prompt:
-        time.sleep(0.2)
-        return ""
-    return _wait_for_prompt(client, timeout)
+# ========== 3. Socket 通信辅助函数已移至 network_utils.py ==========
 
 def push_to_device(port, commands):
-    host = "127.0.0.1"
+    host = Config.HOST
     logger.info(f'开始推送配置到设备: 主机={host}, 端口={port}')
     
-    max_retries = 3
-    retry_interval = 1
+    max_retries = Config.MAX_RETRIES
+    retry_interval = Config.RETRY_INTERVAL
     
     for attempt in range(max_retries):
         try:
             client = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-            client.settimeout(5.0)
+            client.settimeout(Config.SOCKET_TIMEOUT)
             client.connect((host, port))
             logger.info(f'设备连接成功 (尝试 {attempt + 1}/{max_retries})')
 
@@ -959,58 +695,24 @@ def push_to_device(port, commands):
                 if last_cmd.startswith('interface ') or last_cmd.startswith('vlan '):
                     cmd_lines.append('return')
 
-            BATCH_SIZE = 5
             log_output = ""
-            output_bytes = b""
-            total_sent = 0
             error_occurred = False
+            total_cmds = len(cmd_lines)
+            logger.info(f'准备发送 {total_cmds} 条命令')
 
-            for batch_start in range(0, len(cmd_lines), BATCH_SIZE):
-                batch = cmd_lines[batch_start:batch_start + BATCH_SIZE]
-                for cmd in batch:
-                    logger.info(f'发送命令: {cmd}')
-                    log_output += f"> {cmd}\n"
-                    try:
-                        cmd_bytes = (cmd + '\r\n').encode('ascii')
-                        client.sendall(cmd_bytes)
-                        time.sleep(0.5)
-                        client.settimeout(5)
-                        start = time.time()
-                        resp = b""
-                        while time.time() - start < 5:
-                            try:
-                                chunk = client.recv(4096)
-                                if not chunk:
-                                    break
-                                resp += chunk
-                                text = resp.decode('ascii', errors='ignore')
-                                if '---- More ----' in text:
-                                    client.sendall(b' ')
-                                    time.sleep(0.1)
-                                    continue
-                                if text.strip().endswith('>') or '[Huawei' in text:
-                                    break
-                            except socket.timeout:
-                                break
-                        resp_text = resp.decode('ascii', errors='ignore')
-                        log_output += resp_text
-                        output_bytes += resp
-                        
-                        # 检查命令执行错误
-                        if 'Error' in resp_text or 'error' in resp_text:
-                            error_occurred = True
-                            logger.warning(f'命令执行错误: {cmd}')
-                            logger.warning(f'错误信息: {resp_text}')
-                    except Exception as cmd_error:
+            for cmd in cmd_lines:
+                log_output += f"> {cmd}\n"
+                try:
+                    resp_text = _execute_command(client, cmd, timeout=Config.CMD_TIMEOUT)
+                    log_output += resp_text
+                    if _has_command_error(resp_text):
                         error_occurred = True
-                        error_msg = f'命令执行异常: {str(cmd_error)}'
-                        log_output += f"// {error_msg}\n"
-                        logger.error(error_msg)
-                total_sent += len(batch)
-
-                is_last_batch = (batch_start + BATCH_SIZE >= len(cmd_lines))
-                if not is_last_batch:
-                    time.sleep(0.2)
+                        logger.warning(f'命令执行错误: {cmd}')
+                except Exception as cmd_error:
+                    error_occurred = True
+                    error_msg = f'命令执行异常: {str(cmd_error)}'
+                    log_output += f"// {error_msg}\n"
+                    logger.error(error_msg)
 
             client.close()
             
@@ -1019,7 +721,7 @@ def push_to_device(port, commands):
                 logger.warning('配置推送过程中出现错误')
                 return {"status": "error", "log": log_output}
             else:
-                logger.info(f'配置推送完成，共发送 {len(cmd_lines)} 条命令')
+                logger.info(f'配置推送完成，共发送 {total_cmds} 条命令')
                 return {"status": "success", "log": log_output}
             
         except ConnectionRefusedError:
@@ -1049,16 +751,16 @@ def push_to_device(port, commands):
 
 # ========== 4. 读取设备接口列表（物理+虚拟） ==========
 def get_device_interfaces(port):
-    host = "127.0.0.1"
+    host = Config.HOST
     logger.info(f'开始获取设备接口列表: 主机={host}, 端口={port}')
     
-    max_retries = 3
-    retry_interval = 1
+    max_retries = Config.MAX_RETRIES
+    retry_interval = Config.RETRY_INTERVAL
     
     for attempt in range(max_retries):
         try:
             client = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-            client.settimeout(5.0)
+            client.settimeout(Config.SOCKET_TIMEOUT)
             client.connect((host, port))
             logger.info(f'设备连接成功 (尝试 {attempt + 1}/{max_retries})')
             
@@ -1066,7 +768,6 @@ def get_device_interfaces(port):
             _ensure_user_view(client)
             
             _send_and_wait(client, "system-view", timeout=5)
-            _send_and_wait(client, "screen-length 0 temporary", timeout=5)
             _send_and_wait(client, "quit", timeout=5)
             
             output = _send_and_wait(client, "display interface brief", timeout=10)
@@ -1132,16 +833,16 @@ def get_device_interfaces(port):
                 return {"status": "error", "msg": str(e)}
 
 def save_device_config(port):
-    host = "127.0.0.1"
+    host = Config.HOST
     logger.info(f'开始保存设备配置: 主机={host}, 端口={port}')
 
-    max_retries = 3
-    retry_interval = 1
+    max_retries = Config.MAX_RETRIES
+    retry_interval = Config.RETRY_INTERVAL
 
     for attempt in range(max_retries):
         try:
             client = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-            client.settimeout(5.0)
+            client.settimeout(Config.SOCKET_TIMEOUT)
             client.connect((host, port))
             logger.info(f'设备连接成功 (尝试 {attempt + 1}/{max_retries})')
 
@@ -1149,14 +850,15 @@ def save_device_config(port):
             _ensure_user_view(client)
 
             client.sendall(b"save\n")
-            time.sleep(0.3)
+            time.sleep(0.15)  # 优化：减少初始等待时间
 
             output = b""
-            client.settimeout(5)
+            client.settimeout(Config.CMD_TIMEOUT)
             start = time.time()
             confirmed = False
             file_confirmed = False
-            while time.time() - start < 30:
+            max_wait_time = 15  # 优化：减少最大等待时间
+            while time.time() - start < max_wait_time:
                 try:
                     chunk = client.recv(4096)
                     if not chunk:
@@ -1166,7 +868,7 @@ def save_device_config(port):
 
                     if 'Are you sure' in text or 'confirm' in text.lower() or '(y/n)' in text.lower():
                         client.sendall(b"y\n")
-                        time.sleep(0.1)
+                        time.sleep(0.08)  # 优化：减少确认等待
                         confirmed = True
                         output = b""
                         start = time.time()
@@ -1174,7 +876,7 @@ def save_device_config(port):
 
                     if confirmed and ('Please input the file name' in text or 'vrpcfg.zip' in text):
                         client.sendall(b"\n")
-                        time.sleep(0.1)
+                        time.sleep(0.08)  # 优化：减少等待
                         file_confirmed = True
                         output = b""
                         start = time.time()
@@ -1191,7 +893,7 @@ def save_device_config(port):
                         break
                     if confirmed and not file_confirmed:
                         client.sendall(b"\n")
-                        time.sleep(0.1)
+                        time.sleep(0.08)
                         file_confirmed = True
                         output = b""
                         start = time.time()
@@ -1325,6 +1027,94 @@ def _parse_vlan(lines):
         if m and 'interface' not in params:
             params['interface'] = m.group(1).strip().split(',')[0].strip()
     return params
+
+
+def _parse_vlan_list(output):
+    """解析 display vlan 输出为 VLAN 列表（兼容 brief/详细格式）"""
+    vlans = {}
+    # brief: "10   common   enable   GE0/0/1(U) ..."
+    brief_re = re.compile(
+        r'^(\d+)\s+(common|dynamic|mux|super)\s+(\S+)(?:\s+(.*))?$',
+        re.IGNORECASE
+    )
+    # detailed: VLAN ID: 10
+    detail_id_re = re.compile(r'VLAN ID:\s*(\d+)', re.IGNORECASE)
+    detail_name_re = re.compile(r'VLAN Name:\s*(\S+)', re.IGNORECASE)
+    detail_status_re = re.compile(r'Status:\s*(\S+)', re.IGNORECASE)
+    current_id = None
+
+    for raw in output.splitlines():
+        line = raw.strip()
+        if not line or line.startswith('----') or line.startswith('U:') or line.startswith('The total'):
+            continue
+        if line.lower().startswith('vlan') and 'type' in line.lower():
+            continue
+        if line.startswith('display ') or line.startswith('<') or line.startswith('['):
+            continue
+
+        m = brief_re.match(line)
+        if m:
+            vid = m.group(1)
+            ports = (m.group(4) or '').strip()
+            vlans[vid] = {
+                'vlan_id': vid,
+                'type': m.group(2),
+                'status': m.group(3),
+                'ports': ports,
+                'vlan_name': ''
+            }
+            continue
+
+        m = detail_id_re.search(line)
+        if m:
+            current_id = m.group(1)
+            if current_id not in vlans:
+                vlans[current_id] = {
+                    'vlan_id': current_id,
+                    'type': 'common',
+                    'status': '',
+                    'ports': '',
+                    'vlan_name': ''
+                }
+            continue
+        if current_id and current_id in vlans:
+            m = detail_name_re.search(line)
+            if m:
+                vlans[current_id]['vlan_name'] = m.group(1)
+            m = detail_status_re.search(line)
+            if m:
+                vlans[current_id]['status'] = m.group(1)
+
+    result = sorted(vlans.values(), key=lambda v: int(v['vlan_id']))
+    return result
+
+
+def list_device_vlans(port):
+    """读取设备上已有的 VLAN 列表"""
+    host = Config.HOST
+    logger.info(f'开始读取设备 VLAN 列表: 主机={host}, 端口={port}')
+    max_retries = Config.MAX_RETRIES
+    retry_interval = Config.RETRY_INTERVAL
+
+    for attempt in range(max_retries):
+        try:
+            client = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            client.settimeout(Config.SOCKET_TIMEOUT)
+            client.connect((host, port))
+            _flush_buffer(client)
+            _ensure_user_view(client)
+            output = _send_and_wait(client, "display vlan", timeout=8)
+            client.close()
+            vlans = _parse_vlan_list(output)
+            logger.info(f'VLAN 列表解析完成，共 {len(vlans)} 个')
+            return {"status": "success", "vlans": vlans, "raw": output[:2000]}
+        except Exception as e:
+            logger.error(f'读取 VLAN 列表异常: {str(e)} (尝试 {attempt + 1}/{max_retries})')
+            if attempt < max_retries - 1:
+                time.sleep(retry_interval)
+                continue
+            return {"status": "error", "msg": str(e)}
+    return {"status": "error", "msg": "读取 VLAN 列表失败"}
 
 
 def _parse_ospf(lines):
@@ -1559,7 +1349,7 @@ def _parse_wlan(lines):
 
 
 def read_current_params(port, tech):
-    host = "127.0.0.1"
+    host = Config.HOST
     logger.info(f'开始读取设备当前配置参数: 端口={port}, 技术={tech}')
 
     if tech not in PARAM_PATTERNS:
@@ -1570,19 +1360,19 @@ def read_current_params(port, tech):
 
     try:
         client = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-        client.settimeout(5.0)
+        client.settimeout(Config.READ_TIMEOUT)
         client.connect((host, port))
         logger.info(f'设备连接成功')
 
         _flush_buffer(client)
 
         client.sendall(b"screen-length 0 temporary\n")
-        _handle_more_prompt(client, timeout=3)
+        _handle_more_prompt(client, timeout=Config.READ_TIMEOUT)
 
         all_output = ""
         for cmd in commands:
             client.sendall((cmd + "\n").encode('ascii'))
-            output = _handle_more_prompt(client, timeout=8)
+            output = _handle_more_prompt(client, timeout=Config.READ_TIMEOUT)
             if 'Error' in output:
                 logger.warning(f'命令执行失败: {cmd}')
                 continue
@@ -1620,27 +1410,23 @@ def read_current_params(port, tech):
         return {"status": "error", "msg": f"读取配置参数异常: {str(e)}"}
 
 def get_device_config(port):
-    host = "127.0.0.1"
+    host = Config.HOST
     logger.info(f'开始获取设备当前配置: 主机={host}, 端口={port}')
     
-    max_retries = 3
-    retry_interval = 1
+    max_retries = Config.MAX_RETRIES
+    retry_interval = Config.RETRY_INTERVAL
     
     for attempt in range(max_retries):
         try:
             client = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-            client.settimeout(5.0)
+            client.settimeout(Config.READ_TIMEOUT)
             client.connect((host, port))
             logger.info(f'设备连接成功 (尝试 {attempt + 1}/{max_retries})')
             
             _flush_buffer(client)
             _ensure_user_view(client)
             
-            _send_and_wait(client, "system-view", timeout=5)
-            _send_and_wait(client, "screen-length 0 temporary", timeout=5)
-            _send_and_wait(client, "quit", timeout=5)
-            
-            output = _send_and_wait(client, "display current-configuration", timeout=15)
+            output = _send_and_wait(client, "display current-configuration", timeout=10)
             client.close()
             logger.info('设备配置获取成功')
             
@@ -1673,12 +1459,12 @@ def get_device_config(port):
 
 def check_device_status(port):
     """检查设备状态"""
-    host = "127.0.0.1"
+    host = Config.HOST
     logger.info(f'开始检查设备状态: 主机={host}, 端口={port}')
     
     try:
         client = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-        client.settimeout(3.0)
+        client.settimeout(Config.READ_TIMEOUT)
         client.connect((host, port))
         logger.info(f'设备 {port} 在线')
         
@@ -1687,7 +1473,7 @@ def check_device_status(port):
         _ensure_user_view(client)
         
         # 获取设备名称
-        hostname_output = _send_and_wait(client, "display current-configuration | include sysname", timeout=3)
+        hostname_output = _send_and_wait(client, "display current-configuration | include sysname", timeout=Config.READ_TIMEOUT)
         hostname = "Unknown"
         for line in hostname_output.splitlines():
             line = line.strip()

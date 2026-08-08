@@ -1,10 +1,10 @@
 <div align="center">
 
-# eNSP AutoConfig
+# eNSP配置助手
 
-**华为 eNSP 网络设备自动化配置助手**
+**华为 eNSP 网络设备自动化配置助手（eNSP AutoConfig v1.2）**
 
-[![Version](https://img.shields.io/badge/version-1.0-blue.svg)](https://github.com/zcandhl/eNSP_AutoConfig)
+[![Version](https://img.shields.io/badge/version-1.2-blue.svg)](https://github.com/zcandhl/eNSP_AutoConfig)
 [![License](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
 [![Python](https://img.shields.io/badge/python-3.8+-yellow.svg)](https://www.python.org)
 
@@ -14,7 +14,7 @@
 
 ## 项目简介
 
-eNSP AutoConfig 是一款面向华为 eNSP 模拟器的网络设备自动化配置工具。通过 Web 可视化界面，用户可以快速完成 VLAN、OSPF、BGP、ACL、NAT、VRRP、WLAN 等 **15 种**网络技术的配置下发，无需手动逐条输入命令。同时集成 AI 大模型助手，支持自然语言描述需求自动生成设备配置命令。
+eNSP AutoConfig 是一款面向 **数据通信课程教学** 与华为 eNSP 实验的自动化配置助手。学生通过表单完成 VLAN、OSPF、ACL、WLAN 等配置，右侧实时对照 VRP 命令与中文释义，既降低配置门槛，又能看懂每条命令在做什么。
 
 ---
 
@@ -22,39 +22,46 @@ eNSP AutoConfig 是一款面向华为 eNSP 模拟器的网络设备自动化配�
 
 ### 核心能力
 
-- **拓扑自动识别** - 导入 eNSP `.topo` 文件，自动解析设备信息与 Console 端口映射
-- **设备智能分类** - 自动识别交换机/路由器/防火墙/无线控制器，动态过滤可用配置类型
-- **可视化配置** - 15 种网络技术一键配置，表单化参数输入，自动生成华为 VRP 命令
-- **批量配置推送** - Socket 连接设备 Console 端口，批量下发配置命令，自动处理分页和视图切换
-- **配置读取** - 读取 `display current-configuration`，支持查看完整运行配置
-- **接口自动发现** - 自动获取设备接口列表（物理/虚拟），智能填充接口选择器
+- **教学双栏对照** - 左侧填参，右侧实时显示命令 + 逐条释义 + 知识点 / 常见错误
+- **课程模块导航** - 按二层交换、三层路由、网络服务、安全与无线组织技术项
+- **VLAN / 接口表格** - 资源表 + 弹窗新建/配端口（支持批量端口），降低交换实验上手难度
+- **拓扑自动识别** - 导入 eNSP `.topo` 文件，解析设备与 Console 端口
+- **设备智能分类** - 交换机 / 三层交换机 / 路由器 / 防火墙 / AC，动态过滤可用技术
+- **可视化配置下发** - 15 种技术生成华为 VRP 命令，经本机 Console Socket 推送
+- **批量配置 / CLI / 模板 / 历史** - 实验环境快速配通与复用
 
 ### 支持的配置类型
 
 | 技术 | 说明 | 适用设备 |
 |:-----|:-----|:---------|
-| VLAN | 创建/分配/批量，支持 Access/Trunk/Hybrid | 交换机 |
-| 接口 IP | IP 地址配置，交换机自动 `undo portswitch` | 路由器/三层交换机 |
-| 静态路由 | 目的网段+下一跳/出接口 | 路由器/三层交换机 |
-| OSPF | 区域配置，支持 Stub/NSSA/静默接口 | 路由器/三层交换机 |
-| RIP | 基本 RIP 配置 | 路由器/三层交换机 |
-| BGP | AS 号/邻居/网络宣告 | 路由器 |
-| IS-IS | 网络实体名/接口启用 | 路由器 |
-| STP | 模式选择，MSTP 支持域/实例配置 | 交换机 |
-| Eth-Trunk | 链路聚合，支持 LACP | 交换机/路由器 |
-| DHCP | 接口模式/全局地址池 | 交换机/路由器 |
-| 虚拟接口 | Vlanif/Loopback | 三层交换机/路由器 |
-| ACL | 标准(2000-2999)/扩展(3000-3999) | 全部设备 |
-| NAT | Easy IP/Outbound | 路由器/防火墙 |
-| VRRP | 虚拟网关，支持抢占/认证 | 路由器/三层交换机 |
-| WLAN | SSID/安全策略/VAP/AP 组 | AC 无线控制器 |
+| VLAN | 创建/端口 Access·Trunk·Hybrid，支持批量端口 | 交换机 / 三层交换机 |
+| 接口 IP | 含三层交换机 `undo portswitch` | 路由器 / **三层交换机** |
+| 静态路由 | 单条或多行批量 | 路由器 / 三层交换机 |
+| OSPF | 多区域/多网段、Stub/NSSA、静默接口 | 路由器 / 三层交换机 |
+| RIP | 版本、多网段、静默接口 | 路由器 / 三层交换机 |
+| BGP | 邻居与网段（支持多条） | 路由器 |
+| IS-IS | NET、级别、多接口启用 | 路由器 |
+| STP/MSTP | 模式、优先级、边缘端口、域/实例 | 交换机 |
+| Eth-Trunk | 成员口、LACP、负载分担 | 交换机 / 路由器 |
+| DHCP | 接口池 / 全局池 | 交换机 / 路由器 |
+| 虚拟接口 | Vlanif / Loopback | 交换机 / 路由器 |
+| ACL | 规则 + **应用到接口（入/出方向）** | 多类设备 |
+| NAT | Easy IP / NAT Server | 路由器 / 防火墙 |
+| VRRP | 虚拟网关、抢占、追踪 | 路由器 / 三层交换机 |
+| WLAN | SSID/安全/VAP/AP 组（最小可用流程） | AC |
+
+### 二期能力
+
+- **实验包向导** - 单臂路由 / OSPF 多区域 / VRRP 双机，分步生成、分设备写入
+- **验证助手** - 写入后一键执行 `display` 并对照期望关键字
+- **WLAN 进阶** - AP 上线、射频信道/功率、WPA2/WPA3、隧道/直接转发
+- **BGP / IS-IS / 防火墙策略** - 多跳建邻、电路类型/开销、安全域与安全策略
 
 ### AI 智能助手
 
 - **多模型支持** - DeepSeek / OpenAI / 通义千问 / 智谱 GLM / Moonshot / Ollama 本地
-- **一键应用** - AI 生成的配置可一键应用到编辑器或直接写入设备
-- **多轮对话** - 保留上下文，支持追问和修改
-- **零配置本地运行** - 通过 Ollama 可完全离线使用
+- **教学向提示** - 可生成配置，也可解释原理与常见错误
+- **一键应用** - 生成结果可写入编辑器或设备
 
 ---
 
@@ -102,22 +109,27 @@ python build.py
 ```
 eNSP_AutoConfig/
 ├── app.py                  # Flask 应用入口
-├── core_logic.py           # 核心业务逻辑
+├── core_logic.py           # 拓扑解析、推送、校验
+├── generators/             # 配置生成（交换/路由/服务）+ 命令注解
+├── teaching/               # 知识点 + 实验包 JSON
+├── lab_packs.py            # 实验包向导
+├── verify_helper.py        # 下发后 display 验证
+├── network_utils.py        # Console Socket 通信
 ├── device_info_reader.py   # 设备信息读取
-├── ai_handler.py          # AI 功能处理
+├── ai_handler.py           # AI 助手
 ├── template_manager.py     # 模板管理
-├── history_manager.py     # 历史记录管理
-├── build.py               # PyInstaller 打包脚本
-├── requirements.txt       # Python 依赖
-├── LICENSE              # MIT 许可证
-├── README.md            # 项目文档
-├── templates/
-│   └── index.html       # 主页面
+<<<<<<< HEAD
+├── history_manager.py      # 历史记录
+├── config.py               # 集中配置
+├── console_session.py      # 交互式 Console
+├── build.py                # PyInstaller 打包
+├── templates/index.html    # 教学工作台主页面
 └── static/
-    ├── css/style.css   # 样式文件
-    ├── js/script.js    # 前端交互逻辑
-    └── vendor/         # 第三方资源
+    ├── css/                # style.css + teach-layout.css
+    └── js/                 # state / api / command-annotate / resource-table /
+                            # script / tech-forms-enhance / ui-bridge
 ```
+
 
 ---
 

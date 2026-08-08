@@ -1,1 +1,9 @@
+# eNSP AutoConfig - Dependencies
+# Core Web Framework
 flask>=2.3.0
+
+# Optional: If using PyInstaller for packaging
+# pyinstaller>=6.0.0
+
+# Note: This project uses only standard library modules besides Flask
+# All other functionality (socket, XML parsing, etc.) are built-in to Python

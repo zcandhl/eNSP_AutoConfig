@@ -8,7 +8,7 @@ BUILD_DIR = os.path.join(ROOT_DIR, 'build')
 SPEC_FILE = os.path.join(ROOT_DIR, 'eNSP_AutoConfig.spec')
 
 print("=" * 50)
-print("  eNSP AutoConfig v1.2 - Build Tool")
+print("  eNSP配置助手 v1.2 - Build Tool")
 print("=" * 50)
 
 if os.path.exists(DIST_DIR):
@@ -25,6 +25,7 @@ print("[3/4] PyInstaller packaging (onefile mode)...")
 app_py = os.path.join(ROOT_DIR, 'app.py')
 templates_dir = os.path.join(ROOT_DIR, 'templates')
 static_dir = os.path.join(ROOT_DIR, 'static')
+teaching_dir = os.path.join(ROOT_DIR, 'teaching')
 
 command = (
     'pyinstaller --noconfirm --onefile '
@@ -33,12 +34,24 @@ command = (
     '--hidden-import markupsafe '
     '--hidden-import flask '
     '--hidden-import flask.json '
-    '--hidden-import win32timezone '
     '--hidden-import ai_handler '
     '--hidden-import template_manager '
     '--hidden-import history_manager '
+    '--hidden-import device_info_reader '
+    '--hidden-import console_session '
+    '--hidden-import teaching '
+    '--hidden-import lab_packs '
+    '--hidden-import verify_helper '
+    '--hidden-import generators '
+    '--hidden-import generators.switching '
+    '--hidden-import generators.routing '
+    '--hidden-import generators.services '
+    '--hidden-import generators.common '
+    '--hidden-import network_utils '
+    '--hidden-import config '
     '--add-data "' + templates_dir + ';templates/" '
     '--add-data "' + static_dir + ';static/" '
+    '--add-data "' + teaching_dir + ';teaching/" '
     '--name eNSP_AutoConfig '
     '--noconsole '
     '"' + app_py + '"'

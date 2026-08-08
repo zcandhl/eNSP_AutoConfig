@@ -4,9 +4,11 @@ import time
 import logging
 from flask import request, jsonify
 
+from config import Config
+
 logger = logging.getLogger(__name__)
 
-HISTORY_DIR = os.path.join(os.path.dirname(__file__), 'data', 'history')
+HISTORY_DIR = Config.HISTORY_DIR
 HISTORY_FILE = os.path.join(HISTORY_DIR, 'operation_history.json')
 
 
@@ -47,8 +49,8 @@ def register_history_routes(app):
 
             history.insert(0, history_record)
 
-            if len(history) > 100:
-                history = history[:100]
+            if len(history) > Config.MAX_HISTORY_RECORDS:
+                history = history[:Config.MAX_HISTORY_RECORDS]
 
             with open(HISTORY_FILE, 'w', encoding='utf-8') as f:
                 json.dump(history, f, ensure_ascii=False, indent=2)

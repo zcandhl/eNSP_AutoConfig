@@ -4,9 +4,11 @@ import time
 import logging
 from flask import request, jsonify
 
+from config import Config
+
 logger = logging.getLogger(__name__)
 
-TEMPLATES_DIR = os.path.join(os.path.dirname(__file__), 'data', 'config_templates')
+TEMPLATES_DIR = Config.TEMPLATES_DIR
 
 
 def init_templates_dir():

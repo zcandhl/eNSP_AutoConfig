@@ -1,302 +1,518 @@
 <!DOCTYPE html>
-<html lang="zh-CN">
+<html lang="zh-CN" data-theme="light">
 <head>
     <meta charset="UTF-8">
-    <title>eNSP 自动化配置助手</title>
+    <title>eNSP配置助手</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Noto+Sans+SC:wght@400;500;600;700;800&family=Outfit:wght@500;600;700;800&display=swap" rel="stylesheet">
     <link href="/static/vendor/bootstrap/css/bootstrap.min.css" rel="stylesheet">
     <link rel="stylesheet" href="/static/vendor/fontawesome/css/all.min.css">
-    <link rel="stylesheet" href="/static/css/style.css">
+    <link rel="stylesheet" href="/static/css/style.css?v=teach16">
+    <link rel="stylesheet" href="/static/css/teach-layout.css?v=teach16">
     <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
     <meta http-equiv="Pragma" content="no-cache">
-    <meta http-equiv="Expires" content="0">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
 </head>
-<body>
+<body class="teach-flow-app teach-demo workspace-app" data-view="import">
 
-<div class="app-layout">
+<div class="app-layout teach-app">
 
-    <aside class="sidebar">
-        <div class="sidebar-header">
-            <i class="fas fa-network-wired"></i>
-            <span>eNSP 配置助手</span>
-        </div>
-
-        <div class="sidebar-body">
-            <div class="nav-block">
-                <div class="nav-block-title"><i class="fas fa-palette"></i> 主题风格</div>
-                <div class="nav-block-body">
-                    <div class="theme-selector">
-                        <div class="theme-btn active" data-theme="dark-blue" onclick="switchTheme('dark-blue')" title="深蓝"></div>
-                        <div class="theme-btn" data-theme="light" onclick="switchTheme('light')" title="明亮"></div>
-                        <div class="theme-btn" data-theme="tech-green" onclick="switchTheme('tech-green')" title="科技绿"></div>
-                        <div class="theme-btn" data-theme="dark-purple" onclick="switchTheme('dark-purple')" title="暗紫"></div>
-                    </div>
-                </div>
-            </div>
-
-            <div class="nav-block">
-                <div class="nav-block-title"><i class="fas fa-file-import"></i> 拓扑导入</div>
-                <div class="nav-block-body">
-                    <input class="form-control form-control-sm" type="file" id="topoFile" accept=".topo">
-                    <button class="btn btn-primary btn-sm w-100" onclick="uploadTopo()">
-                        <i class="fas fa-upload"></i> 解析文件
-                    </button>
-                </div>
-            </div>
-
-            <div class="nav-block">
-                <div class="nav-block-title"><i class="fas fa-server"></i> 目标设备</div>
-                <div class="nav-block-body">
-                    <select class="form-select form-select-sm" id="deviceSelect">
-                        <option value="">请先解析拓扑...</option>
-                    </select>
-                    <button class="btn btn-outline-secondary btn-sm w-100" id="readInterfacesBtn" onclick="manualLoadInterfaces()" disabled>
-                        <i class="fas fa-plug"></i> 读取接口
-                    </button>
-                    <button class="btn btn-outline-info btn-sm w-100" id="readConfigBtn" onclick="readDeviceConfig()" disabled>
-                        <i class="fas fa-file-code"></i> 读取配置
-                    </button>
-                    <button class="btn btn-outline-success btn-sm w-100" id="saveConfigBtn" onclick="saveDeviceConfig()" disabled>
-                        <i class="fas fa-floppy-disk"></i> 保存配置到设备
-                    </button>
-                    <div id="interfaceLoadStatus" class="interface-status"></div>
-                </div>
-            </div>
-
-            <div class="nav-block">
-                <div class="nav-block-title"><i class="fas fa-cogs"></i> 配置类型</div>
-                <div class="nav-block-body">
-                    <select class="form-select form-select-sm" id="techSelect" onchange="changeTech()">
-                        <option value="interface_ip">📌 接口 IP 地址</option>
-                        <option value="vlan">🔌 VLAN</option>
-                        <option value="dhcp">🌐 DHCP</option>
-                        <option value="virtual_interface">🔄 虚拟接口</option>
-                        <option value="eth_trunk">🔗 Eth-Trunk</option>
-                        <option value="stp">🌲 生成树</option>
-                        <option value="static_route">➡️ 静态路由</option>
-                        <option value="rip">🗺️ RIP</option>
-                        <option value="ospf">🌍 OSPF</option>
-                        <option value="bgp">🌎 BGP</option>
-                        <option value="isis">📡 IS-IS</option>
-                        <option value="acl">🛡️ ACL</option>
-                        <option value="nat">🌊 NAT</option>
-                        <option value="vrrp">⚡ VRRP</option>
-                        <option value="wlan">📶 WLAN</option>
-                    </select>
-                </div>
-            </div>
-
-            <div class="nav-block">
-                <div class="nav-block-title collapsible" onclick="toggleBlock('batchConfigBlock')">
-                    <i class="fas fa-sync-alt"></i> 批量配置
-                    <i class="fas fa-chevron-down toggle-icon"></i>
-                </div>
-                <div class="nav-block-body collapse" id="batchConfigBlock">
-                    <div class="form-check">
-                        <input class="form-check-input" type="checkbox" id="batchMode" onclick="toggleBatchMode()">
-                        <label class="form-check-label" for="batchMode">启用批量配置模式</label>
-                    </div>
-                    <div id="batchDevicesList" class="item-list">
-                        <p class="text-muted text-center small">选择设备后将显示在此处</p>
-                    </div>
-                    <button class="btn btn-outline-primary btn-sm w-100" onclick="batchPushConfig()" disabled id="batchPushBtn">
-                        <i class="fas fa-play"></i> 批量执行配置
-                    </button>
-                </div>
-            </div>
-
-            <div class="nav-block">
-                <div class="nav-block-title collapsible" onclick="toggleBlock('statusMonitorBlock')">
-                    <i class="fas fa-heartbeat"></i> 设备状态监控
-                    <i class="fas fa-chevron-down toggle-icon"></i>
-                </div>
-                <div class="nav-block-body collapse" id="statusMonitorBlock">
-                    <button class="btn btn-outline-info btn-sm w-100" onclick="checkAllDevicesStatus()">
-                        <i class="fas fa-sync"></i> 检查所有设备状态
-                    </button>
-                    <div id="deviceStatusList" class="item-list">
-                        <p class="text-muted text-center small">点击上方按钮检查设备状态</p>
-                    </div>
-                </div>
-            </div>
-
-            <div class="nav-block">
-                <div class="nav-block-title collapsible" onclick="toggleBlock('templateBlock')">
-                    <i class="fas fa-save"></i> 模板管理
-                    <i class="fas fa-chevron-down toggle-icon"></i>
-                </div>
-                <div class="nav-block-body collapse" id="templateBlock">
-                    <input type="text" id="templateName" placeholder="模板名称" class="form-control form-control-sm">
-                    <div class="btn-group btn-group-sm w-100">
-                        <button class="btn btn-outline-primary" onclick="saveTemplate()"><i class="fas fa-save"></i> 保存</button>
-                        <button class="btn btn-outline-secondary" onclick="loadTemplates()"><i class="fas fa-folder-open"></i> 加载</button>
-                    </div>
-                    <div id="templatesList" class="item-list">
-                        <p class="text-muted text-center small">点击"加载"查看模板</p>
-                    </div>
-                </div>
-            </div>
-
-            <div class="nav-block">
-                <div class="nav-block-title collapsible" onclick="toggleBlock('historyBlock')">
-                    <i class="fas fa-history"></i> 操作历史
-                    <i class="fas fa-chevron-down toggle-icon"></i>
-                </div>
-                <div class="nav-block-body collapse" id="historyBlock">
-                    <div class="btn-group btn-group-sm w-100">
-                        <button class="btn btn-outline-secondary" onclick="loadHistory()"><i class="fas fa-list"></i> 加载</button>
-                        <button class="btn btn-outline-danger" onclick="clearHistory()"><i class="fas fa-trash"></i> 清空</button>
-                    </div>
-                    <div id="historyList" class="item-list">
-                        <p class="text-muted text-center small">点击"加载"查看历史</p>
-                    </div>
-                </div>
+    <header class="teach-topbar">
+        <div class="teach-brand">
+            <span class="teach-brand-mark"><i class="fas fa-network-wired"></i></span>
+            <div class="teach-brand-text">
+                <strong>eNSP配置助手</strong>
+                <small>拓扑点选 · 边配边学 · <span class="ui-build-tag">build topo-v16</span></small>
             </div>
         </div>
-    </aside>
+        <div class="teach-top-actions">
+            <button type="button" class="teach-btn teach-btn-primary teach-btn-sm" id="btnImportTopoTop" onclick="triggerTopoPick()">
+                <i class="fas fa-file-import"></i> <span id="importBtnLabel">导入拓扑</span>
+            </button>
+            <button type="button" class="teach-btn teach-btn-ghost" onclick="openLabPackPanel()">
+                <i class="fas fa-flask"></i> 实验课
+            </button>
+            <button type="button" class="teach-btn teach-btn-ghost" id="btnOpenConsole" onclick="toggleConsoleWindow()" title="新建 Console 窗口（可多开）">
+                <i class="fas fa-terminal"></i> <span class="console-btn-label">Console</span>
+            </button>
+            <button type="button" class="teach-btn teach-btn-ghost" id="btnOpenAI" onclick="openLearnAI()" title="打开学习区 AI 助手">
+                <i class="fas fa-robot"></i> AI
+            </button>
+            <button type="button" class="teach-btn teach-btn-ghost" id="moreDrawerBtn" onclick="toggleMoreDrawer()">
+                <i class="fas fa-ellipsis-h"></i> 更多
+            </button>
+        </div>
+    </header>
 
-    <main class="main-area">
-        <div class="main-header">
-            <div class="step-bar">
-                <div class="step-item" id="step-1">
-                    <span class="step-dot">1</span>
-                    <span class="step-text">导入拓扑</span>
+    <div class="teach-workspace teach-split-workspace">
+
+        <aside class="topo-pane" id="topoPane">
+            <div class="topo-pane-header">
+                <div>
+                    <strong><i class="fas fa-project-diagram"></i> 拓扑图</strong>
+                    <span class="topo-meta" id="topoMeta">导入 .topo 后显示</span>
                 </div>
-                <div class="step-line"></div>
-                <div class="step-item" id="step-2">
-                    <span class="step-dot">2</span>
-                    <span class="step-text">选择配置</span>
-                </div>
-                <div class="step-line"></div>
-                <div class="step-item" id="step-3">
-                    <span class="step-dot">3</span>
-                    <span class="step-text">执行配置</span>
+                <div class="topo-zoom-btns">
+                    <button type="button" class="teach-btn teach-btn-ghost teach-btn-sm active" id="btnToggleIfNames" onclick="toggleTopoIfNames()" title="显示/隐藏链路接口名">IF</button>
+                    <button type="button" class="teach-btn teach-btn-ghost teach-btn-sm" onclick="topoZoomBy(-0.1)" title="缩小">−</button>
+                    <button type="button" class="teach-btn teach-btn-ghost teach-btn-sm" onclick="topoZoomReset()" title="重置">1:1</button>
+                    <button type="button" class="teach-btn teach-btn-ghost teach-btn-sm" onclick="topoZoomBy(0.1)" title="放大">+</button>
                 </div>
             </div>
-        </div>
-
-        <div class="main-body">
-            <div class="config-panel">
-                <div class="panel-header">
-                    <span class="panel-title"><i class="fas fa-sliders-h"></i> 配置参数</span>
-                    <div style="display:flex;gap:6px;">
-                        <button class="btn btn-danger btn-sm" onclick="pushConfig()">
-                            <i class="fas fa-paper-plane"></i> 生成并写入设备
-                        </button>
-                    </div>
+            <div class="topo-canvas-wrap">
+                <div class="topo-empty" id="topoEmpty">
+                    <i class="fas fa-sitemap"></i>
+                    <h3>还没有拓扑图</h3>
+                    <p>请先导入 eNSP 的 <strong>.topo</strong> 文件。<br>导入后点击设备节点即可配置。</p>
                 </div>
-                <div id="formArea" class="form-grid">
-                    <div class="form-field">
-                        <label for="p_intf_name">接口名</label>
-                        <input type="text" id="p_intf_name" placeholder="如 GigabitEthernet0/0/0">
-                    </div>
-                    <div class="form-field">
-                        <label for="p_ip_address">IP 地址</label>
-                        <input type="text" id="p_ip_address" placeholder="如 192.168.1.1">
-                    </div>
-                    <div class="form-field">
-                        <label for="p_mask">子网掩码</label>
-                        <input type="text" id="p_mask" placeholder="如 255.255.255.0 或 24">
-                    </div>
-                </div>
+                <div id="topoCanvas" class="topo-canvas"></div>
             </div>
-
-            <div class="terminal-panel">
-                <div class="panel-header">
-                    <span class="panel-title"><i class="fas fa-terminal"></i> 执行终端</span>
-                    <div style="display:flex;gap:6px;">
-                        <button class="btn btn-outline-light btn-sm" onclick="switchPanel('terminal')" id="btnTerminal" title="终端">
-                            <i class="fas fa-terminal"></i>
-                        </button>
-                        <button class="btn btn-outline-light btn-sm" onclick="switchPanel('editor')" id="btnEditor" title="配置编辑器">
-                            <i class="fas fa-edit"></i>
-                        </button>
-                        <button class="btn btn-outline-light btn-sm" onclick="document.getElementById('terminal').innerHTML='等待执行...'">
-                            <i class="fas fa-eraser"></i>
-                        </button>
-                    </div>
-                </div>
-                <pre id="terminal" class="terminal-output">等待执行...</pre>
-                <div id="configEditor" class="config-editor" style="display:none;">
-                    <textarea id="configTextarea" class="config-textarea" placeholder="# 在此编辑设备配置&#10;# 读取配置后可修改，点击"推送配置"写入设备&#10;system-view&#10;sysname MyDevice"></textarea>
-                    <div class="editor-actions">
-                        <button class="btn btn-primary btn-sm" onclick="pushCustomConfig()">
-                            <i class="fas fa-paper-plane"></i> 推送配置
-                        </button>
-                        <button class="btn btn-outline-light btn-sm" onclick="readDeviceConfig()">
-                            <i class="fas fa-sync"></i> 刷新
-                        </button>
-                    </div>
-                </div>
+            <div class="topo-legend">
+                <span><i class="legend-sw"></i> 交换机</span>
+                <span><i class="legend-rt"></i> 路由器</span>
+                <span><i class="legend-fw"></i> 防火墙</span>
+                <span><i class="legend-ep"></i> 终端</span>
+                <span class="legend-tip">点击节点 = 选设备</span>
             </div>
-        </div>
-    </main>
+        </aside>
 
-    <aside class="ai-panel" id="aiPanel">
-        <div class="ai-panel-header">
-            <span><i class="fas fa-robot"></i> AI 助手</span>
-            <button class="ai-panel-close" onclick="toggleAIPanel()" title="收起"><i class="fas fa-chevron-right"></i></button>
-        </div>
-        <div class="ai-panel-body">
-            <div class="ai-config-section" id="aiConfigSection">
-                <div class="ai-config-toggle" onclick="toggleAIConfig()">
-                    <i class="fas fa-cog"></i> 模型配置
-                    <i class="fas fa-chevron-down ai-config-arrow" id="aiConfigArrow"></i>
+        <div class="pane-splitter" id="paneSplitter" role="separator" aria-orientation="vertical" aria-label="拖动调整拓扑区宽度" title="拖动调整宽度"></div>
+
+        <main class="main-area teach-main work-pane">
+
+            <!-- 未导入：导入空态 -->
+            <section class="import-panel" id="importPanel">
+                <h1>导入 eNSP 拓扑</h1>
+                <p class="teach-lead">在 eNSP 中「文件 → 另存为」得到 <code>.topo</code>，再拖到下方或点按钮选择。</p>
+                <div class="teach-dropzone" id="uploadZone" tabindex="0" role="button" aria-label="选择或拖放拓扑文件">
+                    <input type="file" id="topoFile" accept=".topo,.xml,.zip" hidden>
+                    <div class="teach-dropzone-icon"><i class="fas fa-cloud-upload-alt"></i></div>
+                    <div class="teach-dropzone-title">把 .topo 文件拖到这里</div>
+                    <div class="teach-dropzone-sub">或点击按钮从电脑选择</div>
+                    <button type="button" class="teach-btn teach-btn-primary teach-btn-xl" id="btnPickTopo">
+                        <i class="fas fa-folder-open"></i> 选择拓扑文件
+                    </button>
+                    <div class="teach-dropzone-file" id="topoFileName">尚未选择文件</div>
+                    <button type="button" class="teach-btn teach-btn-primary" id="btnUploadTopo" style="display:none;" onclick="uploadTopo()">
+                        <i class="fas fa-play"></i> 开始解析
+                    </button>
+                    <p class="teach-dropzone-hint">支持 <code>.topo</code> / <code>.xml</code> / <code>.zip</code></p>
                 </div>
-                <div class="ai-config-form" id="aiConfigForm">
-                    <div class="ai-form-group">
-                        <label>API 提供商</label>
-                        <select id="aiProvider" onchange="onAIProviderChange()">
-                            <option value="deepseek">DeepSeek</option>
-                            <option value="openai">OpenAI</option>
-                            <option value="qwen">通义千问</option>
-                            <option value="zhipu">智谱 GLM</option>
-                            <option value="moonshot">Moonshot</option>
-                            <option value="ollama">Ollama (本地)</option>
-                            <option value="custom">自定义</option>
-                        </select>
+                <div class="import-status" id="importStatus" style="display:none;"></div>
+                <ul class="teach-inline-tips">
+                    <li>导入后：左侧点设备 → 右侧选技术 → 填参写入</li>
+                    <li>可随时用顶栏「导入/更换拓扑」换文件</li>
+                    <li>批量、CLI、模板等在「更多」</li>
+                </ul>
+            </section>
+
+            <!-- 已导入：工作台 -->
+            <section class="workspace-panel" id="workspacePanel" style="display:none;">
+                <div class="teach-context-bar" id="teachContextBar">
+                    <div class="ctx-item">
+                        <span class="ctx-label">当前设备</span>
+                        <strong id="ctxDeviceName">请在左侧拓扑点选</strong>
                     </div>
-                    <div class="ai-form-group">
-                        <label>API Base URL</label>
-                        <input type="text" id="aiBaseUrl" placeholder="https://api.deepseek.com/v1">
+                    <div class="ctx-item">
+                        <span class="ctx-label">Console</span>
+                        <strong id="ctxConsolePort">—</strong>
                     </div>
-                    <div class="ai-form-group">
-                        <label>API Key</label>
-                        <div style="position:relative;">
-                            <input type="password" id="aiApiKey" placeholder="sk-xxxxxxxx">
-                            <button class="ai-key-toggle" onclick="toggleAIKeyVisibility()" title="显示/隐藏"><i class="fas fa-eye" id="aiKeyEyeIcon"></i></button>
+                    <div class="ctx-item">
+                        <span class="ctx-label">技术</span>
+                        <strong id="ctxTechName">未选择</strong>
+                    </div>
+                    <div class="ctx-actions">
+                        <button type="button" class="teach-btn teach-btn-ghost teach-btn-sm" id="ctxReadIfBtn" onclick="manualLoadInterfaces()" disabled>
+                            <i class="fas fa-plug"></i> 读取接口
+                        </button>
+                        <button type="button" class="teach-btn teach-btn-ghost teach-btn-sm learn-toggle-btn active" id="learnToggleBtn" onclick="toggleLearnPanel()">
+                            <i class="fas fa-book-open"></i> 学习区
+                        </button>
+                    </div>
+                </div>
+
+                <div class="workspace-body">
+                    <aside class="tech-rail" id="techRail">
+                        <div class="tech-rail-title">配置技术</div>
+                        <nav id="techMenuVisible" class="tech-menu-visible"></nav>
+                        <p class="tech-rail-hint" id="techRailHint">先点左侧拓扑选设备</p>
+                    </aside>
+
+                    <div class="workspace-main">
+                        <div class="main-body work-split teach-work-split">
+                            <div class="config-column">
+                                <div class="config-panel teach-config-panel">
+                                    <div class="panel-header">
+                                        <span class="panel-title" id="configPanelTitle"><i class="fas fa-sliders-h"></i> 配置参数</span>
+                                        <nav class="breadcrumb-nav" id="breadcrumb" style="display:none;"></nav>
+                                        <div class="table-toolbar" id="tableToolbar" style="display:none;">
+                                            <button class="btn btn-outline-secondary btn-sm" id="btnTableRefresh" onclick="refreshResourceTable()">
+                                                <i class="fas fa-sync-alt"></i> 刷新
+                                            </button>
+                                            <button class="btn btn-primary btn-sm" id="btnTableAdd" onclick="openResourceDialog()">
+                                                <i class="fas fa-plus"></i> 新建
+                                            </button>
+                                            <button class="btn btn-outline-primary btn-sm" id="btnTablePort" onclick="openPortVlanDialog()" style="display:none;">
+                                                <i class="fas fa-plug"></i> 配置端口
+                                            </button>
+                                        </div>
+                                    </div>
+                                    <div id="formArea" class="form-grid">
+                                        <p class="learn-empty" id="formPlaceholder">请先在左侧选择设备，再在左侧技术菜单中选择 VLAN / OSPF 等。</p>
+                                    </div>
+                                    <div id="tableArea" class="resource-table-wrap" style="display:none;">
+                                        <table class="resource-table" id="resourceTable">
+                                            <thead id="resourceTableHead"></thead>
+                                            <tbody id="resourceTableBody"></tbody>
+                                        </table>
+                                        <p class="table-empty-hint" id="tableEmptyHint">暂无数据，请选择设备后点击刷新或新建</p>
+                                    </div>
+                                </div>
+                                <div class="terminal-panel" id="terminalPanel">
+                                    <div class="panel-header">
+                                        <span class="panel-title"><i class="fas fa-terminal"></i> 执行日志</span>
+                                        <div style="display:flex;gap:6px;">
+                                            <button class="btn btn-outline-light btn-sm" onclick="switchPanel('terminal')"><i class="fas fa-terminal"></i></button>
+                                            <button class="btn btn-outline-light btn-sm" onclick="switchPanel('editor')"><i class="fas fa-edit"></i></button>
+                                            <button class="btn btn-outline-light btn-sm" onclick="document.getElementById('terminal').innerHTML='等待执行...'"><i class="fas fa-eraser"></i></button>
+                                        </div>
+                                    </div>
+                                    <pre id="terminal" class="terminal-output">等待执行...</pre>
+                                    <div id="configEditor" class="config-editor" style="display:none;">
+                                        <div class="cli-editor-toolbar">
+                                            <span class="cli-editor-hint">CLI 命令已就绪，确认后写入设备</span>
+                                            <button type="button" class="teach-btn teach-btn-primary teach-btn-sm" id="btnCliPush" onclick="pushConfig()">
+                                                <i class="fas fa-check"></i> 写入设备
+                                            </button>
+                                        </div>
+                                        <textarea id="configTextarea" class="config-textarea" placeholder="# CLI 模式：编辑命令后点击「写入设备」"></textarea>
+                                    </div>
+                                </div>
+                            </div>
+                            <aside class="learn-panel teach-learn-panel" id="learnPanel">
+                                <div class="learn-tabs" role="tablist">
+                                    <button type="button" class="learn-tab active" id="learnTabTeach" role="tab" aria-selected="true" onclick="switchLearnTab('teach')">
+                                        <i class="fas fa-book-open"></i> 学习
+                                    </button>
+                                    <button type="button" class="learn-tab" id="learnTabAI" role="tab" aria-selected="false" onclick="switchLearnTab('ai')">
+                                        <i class="fas fa-robot"></i> AI
+                                    </button>
+                                </div>
+
+                                <div class="learn-pane" id="learnPaneTeach" role="tabpanel">
+                                    <div class="learn-section">
+                                        <div class="learn-section-header">
+                                            <i class="fas fa-lightbulb"></i>
+                                            <span id="techGuideTitle">这一步在学什么</span>
+                                        </div>
+                                        <div class="learn-section-body" id="techGuideBody">
+                                            <p class="learn-empty">选择技术后显示原理与适用场景</p>
+                                        </div>
+                                    </div>
+                                    <div class="learn-section learn-commands">
+                                        <div class="learn-section-header">
+                                            <i class="fas fa-code"></i>
+                                            <span>将下发的命令</span>
+                                            <button type="button" class="btn btn-link btn-sm learn-refresh-btn" onclick="refreshLivePreview()">
+                                                <i class="fas fa-sync-alt"></i>
+                                            </button>
+                                        </div>
+                                        <div class="learn-section-body" id="annotatedCommands">
+                                            <p class="learn-empty">填写参数后，这里实时显示命令与中文释义</p>
+                                        </div>
+                                    </div>
+                                    <div class="learn-section">
+                                        <div class="learn-section-header">
+                                            <i class="fas fa-exclamation-triangle"></i>
+                                            <span>常见错误</span>
+                                        </div>
+                                        <ul class="learn-mistakes-list" id="techMistakesList">
+                                            <li class="learn-empty">暂无</li>
+                                        </ul>
+                                    </div>
+                                </div>
+
+                                <div class="learn-pane learn-pane-ai" id="learnPaneAI" role="tabpanel" style="display:none;">
+                                    <div class="ai-context-bar" id="aiContextBar">
+                                        <span class="ai-ctx-label">上下文</span>
+                                        <strong id="aiCtxSummary">未选设备 · 未选技术</strong>
+                                    </div>
+                                    <div class="ai-config-section" id="aiConfigSection">
+                                        <div class="ai-config-toggle" onclick="toggleAIConfig()">
+                                            <i class="fas fa-cog"></i> 模型配置
+                                            <i class="fas fa-chevron-down ai-config-arrow collapsed" id="aiConfigArrow"></i>
+                                        </div>
+                                        <div class="ai-config-form collapsed" id="aiConfigForm">
+                                            <div class="ai-form-group">
+                                                <label>API 提供商</label>
+                                                <select id="aiProvider" onchange="onAIProviderChange()">
+                                                    <option value="deepseek">DeepSeek</option>
+                                                    <option value="openai">OpenAI</option>
+                                                    <option value="qwen">通义千问</option>
+                                                    <option value="zhipu">智谱 GLM</option>
+                                                    <option value="moonshot">Moonshot</option>
+                                                    <option value="ollama">Ollama (本地)</option>
+                                                    <option value="custom">自定义</option>
+                                                </select>
+                                            </div>
+                                            <div class="ai-form-group">
+                                                <label>API Base URL</label>
+                                                <input type="text" id="aiBaseUrl" placeholder="https://api.deepseek.com/v1">
+                                            </div>
+                                            <div class="ai-form-group">
+                                                <label>API Key</label>
+                                                <div style="position:relative;">
+                                                    <input type="password" id="aiApiKey" placeholder="sk-xxxxxxxx">
+                                                    <button type="button" class="ai-key-toggle" onclick="toggleAIKeyVisibility()"><i class="fas fa-eye" id="aiKeyEyeIcon"></i></button>
+                                                </div>
+                                            </div>
+                                            <div class="ai-form-group">
+                                                <label>模型名称</label>
+                                                <input type="text" id="aiModel" placeholder="deepseek-chat">
+                                            </div>
+                                            <button type="button" class="ai-save-btn" onclick="saveAIConfig()"><i class="fas fa-check"></i> 保存配置</button>
+                                        </div>
+                                    </div>
+                                    <div class="ai-chat-area" id="aiChatArea">
+                                        <div class="ai-chat-messages" id="aiChatMessages">
+                                            <div class="ai-welcome">
+                                                <i class="fas fa-robot" style="font-size:28px;color:var(--primary);margin-bottom:10px;"></i>
+                                                <div style="font-weight:600;margin-bottom:6px;">AI 配置助手</div>
+                                                <div style="font-size:12px;color:var(--ai-text-dim);">结合当前设备与技术提问，或让我生成配置命令</div>
+                                            </div>
+                                        </div>
+                                        <div class="ai-chat-input-area">
+                                            <textarea id="aiChatInput" placeholder="例如：解释 OSPF 区域，或帮我写 VLAN 10 的配置…" rows="2"></textarea>
+                                            <div class="ai-chat-actions">
+                                                <button type="button" class="ai-stop-btn" onclick="stopAIMessage()" id="aiStopBtn" style="display:none;" title="停止当前回复"><i class="fas fa-stop"></i> 停止</button>
+                                                <button type="button" class="ai-send-btn" onclick="sendAIMessage()" id="aiSendBtn"><i class="fas fa-paper-plane"></i> 发送</button>
+                                            </div>
+                                        </div>
+                                    </div>
+                                </div>
+                            </aside>
                         </div>
                     </div>
-                    <div class="ai-form-group">
-                        <label>模型名称</label>
-                        <input type="text" id="aiModel" placeholder="deepseek-chat">
+                </div>
+
+                <div class="action-bar teach-action-bar" id="configActionBar">
+                    <div class="action-bar-left">
+                        <span class="action-hint" id="actionHint">在左侧点设备，再选技术并填写参数</span>
                     </div>
-                    <button class="ai-save-btn" onclick="saveAIConfig()"><i class="fas fa-check"></i> 保存配置</button>
+                    <div class="action-bar-right">
+                        <button class="teach-btn teach-btn-ghost teach-btn-sm" onclick="changeTech()"><i class="fas fa-undo"></i> 重置</button>
+                        <button class="teach-btn teach-btn-ghost teach-btn-sm" onclick="previewConfig()" id="btnPreview" disabled><i class="fas fa-eye"></i> 预览</button>
+                        <button class="teach-btn teach-btn-ghost teach-btn-sm" onclick="runConfigVerify()" id="btnVerify" disabled><i class="fas fa-clipboard-check"></i> 验证</button>
+                        <button class="teach-btn teach-btn-ghost teach-btn-sm" id="btnSaveDevice" onclick="saveDeviceConfig()" disabled><i class="fas fa-floppy-disk"></i> 保存</button>
+                        <button class="teach-btn teach-btn-primary" onclick="pushConfig()" id="btnApply" disabled><i class="fas fa-check"></i> 写入设备</button>
+                    </div>
+                </div>
+            </section>
+        </main>
+    </div>
+
+    <div class="teach-hidden-compat" aria-hidden="true">
+        <select id="deviceSelect"><option value="">请先解析拓扑...</option></select>
+        <select id="techSelect" onchange="changeTech()">
+            <option value="vlan">VLAN</option>
+            <option value="interface_ip">接口 IP</option>
+            <option value="eth_trunk">Eth-Trunk</option>
+            <option value="stp">生成树</option>
+            <option value="static_route">静态路由</option>
+            <option value="rip">RIP</option>
+            <option value="ospf">OSPF</option>
+            <option value="bgp">BGP</option>
+            <option value="isis">IS-IS</option>
+            <option value="dhcp">DHCP</option>
+            <option value="virtual_interface">虚拟接口</option>
+            <option value="acl">ACL</option>
+            <option value="nat">NAT</option>
+            <option value="vrrp">VRRP</option>
+            <option value="wlan">WLAN</option>
+            <option value="firewall_policy">防火墙策略</option>
+        </select>
+        <nav id="configMenu" class="config-menu"></nav>
+        <div id="interfaceLoadStatus" class="interface-status"></div>
+        <div id="deviceCardList"></div>
+        <div id="techCardList"></div>
+        <div class="step-indicator" style="display:none;">
+            <div class="step-item active"><span class="step-num">1</span></div>
+            <div class="step-item"><span class="step-num">2</span></div>
+            <div class="step-item"><span class="step-num">3</span></div>
+        </div>
+    </div>
+
+    <div class="more-drawer-mask" id="moreDrawerMask" onclick="toggleMoreDrawer(false)"></div>
+    <aside class="more-drawer" id="moreDrawer">
+        <div class="more-drawer-header">
+            <strong>更多工具</strong>
+            <button type="button" class="modal-close-btn" onclick="toggleMoreDrawer(false)">&times;</button>
+        </div>
+        <div class="more-drawer-body">
+            <div class="more-block">
+                <div class="section-title">设备操作</div>
+                <button class="btn btn-outline-secondary btn-sm w-100" id="readInterfacesBtn" onclick="manualLoadInterfaces()" disabled>
+                    <i class="fas fa-plug"></i> 读取接口
+                </button>
+                <button class="btn btn-outline-info btn-sm w-100" id="readConfigBtn" onclick="readDeviceConfig(); setWorkMode('cli');" disabled>
+                    <i class="fas fa-file-code"></i> 读取配置 / CLI
+                </button>
+                <button class="btn btn-outline-success btn-sm w-100" id="saveConfigBtn" onclick="saveDeviceConfig()" disabled>
+                    <i class="fas fa-floppy-disk"></i> 保存到设备
+                </button>
+                <div class="mode-toggle-row" style="margin-top:8px;">
+                    <button type="button" class="mode-btn active" id="modeConfigBtn" onclick="setWorkMode('config')">配置</button>
+                    <button type="button" class="mode-btn" id="modeCliBtn" onclick="setWorkMode('cli')">CLI</button>
                 </div>
             </div>
-            <div class="ai-chat-area" id="aiChatArea">
-                <div class="ai-chat-messages" id="aiChatMessages">
-                    <div class="ai-welcome">
-                        <i class="fas fa-robot" style="font-size:32px;color:var(--primary);margin-bottom:12px;"></i>
-                        <div style="font-weight:600;margin-bottom:6px;">AI 网络配置助手</div>
-                        <div style="font-size:12px;color:var(--ai-text-dim);">描述你的配置需求，AI将生成华为设备命令</div>
-                    </div>
+            <div class="more-block">
+                <div class="section-title">批量配置</div>
+                <div class="form-check">
+                    <input class="form-check-input" type="checkbox" id="batchMode" onclick="toggleBatchMode()">
+                    <label class="form-check-label" for="batchMode">启用批量配置</label>
                 </div>
-                <div class="ai-chat-input-area">
-                    <textarea id="aiChatInput" placeholder="描述配置需求，如：配置VLAN10，将GE0/0/1设为Access口..." rows="3"></textarea>
-                    <div class="ai-chat-actions">
-                        <button class="ai-send-btn" onclick="sendAIMessage()" id="aiSendBtn"><i class="fas fa-paper-plane"></i> 发送</button>
-                    </div>
+                <div id="batchDevicesList" class="item-list"><p class="sidebar-empty-hint">选择设备后显示于此</p></div>
+                <button class="btn btn-outline-primary btn-sm w-100" onclick="batchPushConfig()" disabled id="batchPushBtn">
+                    <i class="fas fa-play"></i> 批量执行
+                </button>
+            </div>
+            <div class="more-block">
+                <div class="section-title">设备状态</div>
+                <button class="btn btn-outline-info btn-sm w-100" onclick="checkAllDevicesStatus()">
+                    <i class="fas fa-sync"></i> 检查所有设备
+                </button>
+                <div id="deviceStatusList" class="item-list"><p class="sidebar-empty-hint">点击上方按钮检查状态</p></div>
+            </div>
+            <div class="more-block">
+                <div class="section-title">实验课列表</div>
+                <div id="labPackList" class="item-list"><p class="sidebar-empty-hint">加载中...</p></div>
+                <button class="btn btn-outline-primary btn-sm w-100" onclick="openLabPackPanel(); toggleMoreDrawer(false);">
+                    <i class="fas fa-flask"></i> 打开实验向导
+                </button>
+            </div>
+            <div class="more-block">
+                <div class="section-title">模板与历史</div>
+                <input type="text" id="templateName" placeholder="模板名称" class="form-control form-control-sm">
+                <div class="btn-group btn-group-sm w-100">
+                    <button class="btn btn-outline-primary" onclick="saveTemplate()"><i class="fas fa-save"></i> 存模板</button>
+                    <button class="btn btn-outline-secondary" onclick="loadTemplates()"><i class="fas fa-folder-open"></i> 加载</button>
                 </div>
+                <div id="templatesList" class="item-list"><p class="sidebar-empty-hint">点击「加载」查看模板</p></div>
+                <div class="btn-group btn-group-sm w-100" style="margin-top:8px;">
+                    <button class="btn btn-outline-secondary" onclick="loadHistory()"><i class="fas fa-history"></i> 历史</button>
+                    <button class="btn btn-outline-danger" onclick="clearHistory()"><i class="fas fa-trash"></i> 清空</button>
+                </div>
+                <div id="historyList" class="item-list"><p class="sidebar-empty-hint">点击「历史」查看记录</p></div>
+            </div>
+            <div class="more-block">
+                <div class="section-title">主题</div>
+                <div class="theme-selector theme-selector-compact">
+                    <div class="theme-btn active" data-theme="light" onclick="switchTheme('light')" title="明亮教学"></div>
+                    <div class="theme-btn" data-theme="dark-blue" onclick="switchTheme('dark-blue')" title="深蓝"></div>
+                    <div class="theme-btn" data-theme="tech-green" onclick="switchTheme('tech-green')" title="科技绿"></div>
+                    <div class="theme-btn" data-theme="dark-purple" onclick="switchTheme('dark-purple')" title="暗紫"></div>
+                </div>
+            </div>
+            <div class="more-block">
+                <div class="section-title">AI 助手</div>
+                <button class="btn btn-outline-primary btn-sm w-100" onclick="openLearnAI(); toggleMoreDrawer(false);">
+                    <i class="fas fa-robot"></i> 打开学习区 AI
+                </button>
             </div>
         </div>
     </aside>
-
-    <button class="ai-fab" id="aiFab" onclick="toggleAIPanel()" title="AI 助手">
-        <i class="fas fa-robot"></i>
-    </button>
-
 </div>
 
-<script src="/static/js/script.js"></script>
+<div class="modal-overlay" id="applyConfirmModal" style="display:none;">
+    <div class="modal-dialog-custom">
+        <div class="modal-header-custom">
+            <i class="fas fa-exclamation-circle text-warning"></i>
+            <span>确认应用配置</span>
+            <button class="modal-close-btn" onclick="closeApplyConfirm(false)">&times;</button>
+        </div>
+        <div class="modal-body-custom">
+            <p id="applyConfirmDesc">即将向设备下发以下配置命令：</p>
+            <pre id="applyConfirmCommands" class="confirm-cmd-preview"></pre>
+        </div>
+        <div class="modal-footer-custom">
+            <button class="btn btn-secondary btn-sm" onclick="closeApplyConfirm(false)">取消</button>
+            <button class="btn btn-primary btn-sm" onclick="closeApplyConfirm(true)"><i class="fas fa-check"></i> 确认应用</button>
+        </div>
+    </div>
+</div>
+
+<div class="modal-overlay" id="resourceEditModal" style="display:none;">
+    <div class="modal-dialog-custom modal-dialog-lg">
+        <div class="modal-header-custom">
+            <i class="fas fa-edit" style="color:var(--primary);"></i>
+            <span id="resourceEditTitle">编辑配置</span>
+            <button class="modal-close-btn" onclick="closeResourceDialog()">&times;</button>
+        </div>
+        <div class="modal-body-custom"><div id="resourceEditForm" class="resource-edit-form"></div></div>
+        <div class="modal-footer-custom">
+            <button class="btn btn-secondary btn-sm" onclick="closeResourceDialog()">取消</button>
+            <button class="btn btn-outline-primary btn-sm" onclick="submitResourceDialog(false)"><i class="fas fa-eye"></i> 预览</button>
+            <button class="btn btn-primary btn-sm" onclick="submitResourceDialog(true)"><i class="fas fa-check"></i> 应用</button>
+        </div>
+    </div>
+</div>
+
+<div class="modal-overlay" id="labPackModal" style="display:none;">
+    <div class="modal-dialog-custom modal-dialog-lg lab-pack-dialog">
+        <div class="modal-header-custom">
+            <i class="fas fa-flask" style="color:var(--primary);"></i>
+            <span id="labPackTitle">实验课向导</span>
+            <button class="modal-close-btn" onclick="closeLabPackModal()">&times;</button>
+        </div>
+        <div class="modal-body-custom" id="labPackBody"></div>
+        <div class="modal-footer-custom">
+            <button class="btn btn-secondary btn-sm" onclick="closeLabPackModal()">关闭</button>
+        </div>
+    </div>
+</div>
+
+<!-- 多窗口 Console 宿主 + 模板 -->
+<div id="consoleFloatHost" class="console-float-host" aria-live="polite"></div>
+<template id="consoleFloatTpl">
+    <div class="console-float" role="dialog" aria-label="实时 Console">
+        <div class="console-float-title">
+            <div class="console-float-title-left">
+                <i class="fas fa-terminal"></i>
+                <strong>Console</strong>
+                <span class="console-title-meta">未选设备</span>
+                <span class="console-conn-status">未连接</span>
+            </div>
+            <div class="console-float-title-actions">
+                <button type="button" class="console-icon-btn btn-console-min" title="最小化">—</button>
+                <button type="button" class="console-icon-btn btn-console-close" title="关闭">&times;</button>
+            </div>
+        </div>
+        <div class="console-float-toolbar">
+            <select class="console-device-select" title="选择要连接的设备"></select>
+            <button type="button" class="teach-btn teach-btn-primary teach-btn-sm btn-console-connect">
+                <i class="fas fa-plug"></i> 连接
+            </button>
+            <button type="button" class="teach-btn teach-btn-ghost teach-btn-sm btn-console-disconnect" disabled>断开</button>
+            <button type="button" class="teach-btn teach-btn-ghost teach-btn-sm btn-console-clear" title="清屏"><i class="fas fa-eraser"></i></button>
+            <button type="button" class="teach-btn teach-btn-ghost teach-btn-sm btn-console-new" title="再开一个窗口"><i class="fas fa-plus"></i></button>
+            <span class="console-toolbar-hint">点黑窗后键盘直连设备 · 回车执行 · Ctrl+C 中断</span>
+        </div>
+        <pre class="live-console-out" tabindex="0" spellcheck="false"></pre>
+        <div class="console-resize-handle" title="拖动调整大小"></div>
+    </div>
+</template>
+
+<script src="/static/js/state.js?v=teach16"></script>
+<script src="/static/js/api.js?v=teach16"></script>
+<script src="/static/js/command-annotate.js?v=teach16"></script>
+<script src="/static/js/resource-table.js?v=teach16"></script>
+<script src="/static/js/script.js?v=teach18"></script>
+<script src="/static/js/tech-forms-enhance.js?v=teach16"></script>
+<script src="/static/js/ui-bridge.js?v=teach16"></script>
+<script src="/static/js/lab-verify.js?v=teach16"></script>
+<script src="/static/js/topology-view.js?v=teach16"></script>
+<script src="/static/js/teach-flow.js?v=teach16"></script>
+<script src="/static/js/live-console.js?v=teach16"></script>
 </body>
 </html>

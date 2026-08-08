@@ -5,21 +5,21 @@ import webbrowser
 import time
 import tempfile
 import logging
-from flask import Flask, render_template, request, jsonify
-from core_logic import parse_topo, generate_config, push_to_device, get_device_interfaces, classify_device, get_available_techs, get_device_config, save_device_config, read_current_params, validate_params, check_device_status
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from flask import Flask, render_template, request, jsonify, Response, stream_with_context
+from config import Config, init_logging
+from core_logic import parse_topo, generate_config, push_to_device, get_device_interfaces, classify_device, get_available_techs, save_device_config, read_current_params, validate_params, check_device_status, list_device_vlans
 from device_info_reader import get_full_device_config, get_detailed_device_info, get_device_diagnostics, get_network_topology_info
 from ai_handler import register_ai_routes
 from template_manager import register_template_routes
 from history_manager import register_history_routes
+from teaching import get_tech_guide, list_tech_guides
+from lab_packs import register_lab_pack_routes
+from verify_helper import register_verify_routes
+import console_session
 
-logging.basicConfig(
-    level=logging.INFO,
-    format='%(asctime)s - %(name)s - %(levelname)s - %(message)s',
-    handlers=[
-        logging.FileHandler('app.log'),
-        logging.StreamHandler()
-    ]
-)
+# 初始化日志
+init_logging()
 logger = logging.getLogger(__name__)
 
 if getattr(sys, 'frozen', False):
@@ -29,9 +29,15 @@ if getattr(sys, 'frozen', False):
 else:
     app = Flask(__name__)
 
+# 开发时改 HTML/模板后无需重启即可生效
+app.config['TEMPLATES_AUTO_RELOAD'] = True
+app.jinja_env.auto_reload = True
+
 register_ai_routes(app)
 register_template_routes(app)
 register_history_routes(app)
+register_lab_pack_routes(app)
+register_verify_routes(app)
 
 # 注册核心API路由
 @app.route('/api/upload_topo', methods=['POST'])
@@ -46,14 +52,12 @@ def upload_topo():
             logger.warning('未选择文件')
             return jsonify({"status": "error", "msg": "未选择文件"})
 
-        MAX_FILE_SIZE = 10 * 1024 * 1024
-        if file.content_length and file.content_length > MAX_FILE_SIZE:
+        if file.content_length and file.content_length > Config.MAX_FILE_SIZE:
             logger.warning(f'文件过大: {file.content_length} bytes')
-            return jsonify({"status": "error", "msg": "文件大小超过限制（最大10MB）"})
+            return jsonify({"status": "error", "msg": f"文件大小超过限制（最大{Config.MAX_FILE_SIZE // 1024 // 1024}MB）"})
 
-        allowed_extensions = {'.topo', '.xml', '.zip'}
         ext = os.path.splitext(file.filename)[1].lower()
-        if ext not in allowed_extensions:
+        if ext not in Config.ALLOWED_EXTENSIONS:
             logger.warning(f'文件类型不允许: {ext}')
             return jsonify({"status": "error", "msg": "文件类型不允许，仅支持 .topo、.xml、.zip 文件"})
 
@@ -77,6 +81,11 @@ def upload_topo():
             for dev in result['data']:
                 dev['category'] = classify_device(dev.get('type', ''))
                 dev['available_techs'] = get_available_techs(dev.get('type', ''))
+            topo = result.get('topology') or {}
+            for dev in topo.get('devices') or []:
+                dev['category'] = classify_device(dev.get('type', ''))
+                if dev.get('configurable'):
+                    dev['available_techs'] = get_available_techs(dev.get('type', ''))
 
         return jsonify(result)
     except Exception as e:
@@ -116,15 +125,109 @@ def preview_config():
         if not tech:
             logger.warning('缺少技术类型参数')
             return jsonify({"status": "error", "msg": "缺少技术类型参数"})
-        commands = generate_config(tech, params, dev_cat, preview=True)
-        if commands.startswith("// 错误"):
-            logger.warning(f'配置生成失败: {commands}')
-            return jsonify({"status": "error", "msg": commands})
+        result = generate_config(tech, params, dev_cat, preview=True, with_annotations=True)
+        text = result.get('text', '')
+        if result.get('error') or text.lstrip().startswith('// 错误'):
+            logger.warning(f'配置生成失败: {text}')
+            return jsonify({"status": "error", "msg": text})
         logger.info('配置预览生成成功')
-        return jsonify({"status": "success", "config": commands})
+        return jsonify({
+            "status": "success",
+            "config": text,
+            "annotations": result.get('annotations', []),
+            "commands": result.get('commands', []),
+        })
     except Exception as e:
         logger.error(f'配置预览异常: {str(e)}')
         return jsonify({"status": "error", "msg": f"配置预览异常: {str(e)}"})
+
+
+@app.route('/api/tech_guide', methods=['GET'])
+@app.route('/api/tech_guide/<tech>', methods=['GET'])
+def tech_guide(tech=None):
+    try:
+        if tech:
+            guide = get_tech_guide(tech)
+            if not guide:
+                return jsonify({"status": "error", "msg": "未找到该技术的教学说明"})
+            return jsonify({"status": "success", "tech": tech, "guide": guide})
+        return jsonify({"status": "success", "guides": list_tech_guides()})
+    except Exception as e:
+        logger.error(f'获取教学说明异常: {str(e)}')
+        return jsonify({"status": "error", "msg": str(e)})
+
+@app.route('/api/console/connect', methods=['POST'])
+def console_connect():
+    try:
+        data = request.json or {}
+        port = data.get('port')
+        if not port:
+            return jsonify({"status": "error", "msg": "缺少端口参数"})
+        result = console_session.connect(int(port))
+        return jsonify(result)
+    except ConnectionRefusedError:
+        return jsonify({"status": "error", "msg": "连接被拒绝，请确认 eNSP 中设备已启动"})
+    except Exception as e:
+        logger.error('Console 连接失败: %s', e)
+        return jsonify({"status": "error", "msg": str(e)})
+
+
+@app.route('/api/console/disconnect', methods=['POST'])
+def console_disconnect():
+    try:
+        data = request.json or {}
+        port = data.get('port')
+        if not port:
+            return jsonify({"status": "error", "msg": "缺少端口参数"})
+        return jsonify(console_session.disconnect(int(port)))
+    except Exception as e:
+        return jsonify({"status": "error", "msg": str(e)})
+
+
+@app.route('/api/console/send', methods=['POST'])
+def console_send():
+    try:
+        data = request.json or {}
+        port = data.get('port')
+        if not port:
+            return jsonify({"status": "error", "msg": "缺少端口参数"})
+        return jsonify(console_session.send(
+            int(port),
+            data=data.get('data'),
+            data_b64=data.get('data_b64')
+        ))
+    except Exception as e:
+        return jsonify({"status": "error", "msg": str(e)})
+
+
+@app.route('/api/console/status', methods=['GET'])
+def console_status():
+    try:
+        port = request.args.get('port')
+        if not port:
+            return jsonify({"status": "error", "msg": "缺少端口参数"})
+        return jsonify(console_session.status(int(port)))
+    except Exception as e:
+        return jsonify({"status": "error", "msg": str(e)})
+
+
+@app.route('/api/console/stream')
+def console_stream():
+    port = request.args.get('port')
+    if not port:
+        return jsonify({"status": "error", "msg": "缺少端口参数"}), 400
+
+    @stream_with_context
+    def generate():
+        for chunk in console_session.stream_events(int(port)):
+            yield chunk
+
+    resp = Response(generate(), mimetype='text/event-stream')
+    resp.headers['Cache-Control'] = 'no-cache'
+    resp.headers['X-Accel-Buffering'] = 'no'
+    resp.headers['Connection'] = 'keep-alive'
+    return resp
+
 
 @app.route('/api/push_config', methods=['POST'])
 def push_config():
@@ -142,6 +245,10 @@ def push_config():
         if not port or not tech:
             logger.warning('缺少必要参数')
             return jsonify({"status": "error", "msg": "缺少必要参数"})
+        try:
+            console_session.disconnect(int(port))
+        except Exception:
+            pass
         commands = generate_config(tech, params, dev_cat)
         if not commands or commands.startswith("// 错误"):
             logger.warning(f'配置生成失败: {commands}')
@@ -171,6 +278,20 @@ def get_interfaces_route():
         logger.error(f'获取接口列表异常: {str(e)}')
         return jsonify({"status": "error", "msg": str(e)})
 
+
+@app.route('/api/list_vlans', methods=['POST'])
+def list_vlans_route():
+    try:
+        data = request.json or {}
+        port = data.get('port')
+        if not port:
+            return jsonify({"status": "error", "msg": "未指定设备端口"})
+        result = list_device_vlans(int(port))
+        return jsonify(result)
+    except Exception as e:
+        logger.error(f'获取 VLAN 列表异常: {str(e)}')
+        return jsonify({"status": "error", "msg": str(e)})
+
 @app.route('/api/get_config', methods=['POST'])
 def get_config():
     try:
@@ -194,7 +315,17 @@ def push_custom_config():
         commands = data.get('commands', '')
         if not port or not commands:
             return jsonify({"status": "error", "msg": "缺少端口或命令参数"})
+        try:
+            console_session.disconnect(int(port))
+        except Exception:
+            pass
         result = push_to_device(int(port), commands)
+        # 统一补齐 msg，避免前端只读 msg 时出现 undefined
+        if isinstance(result, dict) and 'msg' not in result:
+            if result.get('status') == 'success':
+                result['msg'] = '配置推送完成'
+            else:
+                result['msg'] = (result.get('log') or '推送失败')[:500]
         return jsonify(result)
     except Exception as e:
         logger.error(f'推送自定义配置异常: {str(e)}')
@@ -212,29 +343,44 @@ def batch_push_config():
             logger.warning('缺少设备列表或技术类型参数')
             return jsonify({"status": "error", "msg": "缺少设备列表或技术类型参数"})
         logger.info(f'批量配置参数: 设备数量={len(devices)}, 技术={tech}, 参数={params}')
-        results = []
         for device in devices:
+            try:
+                if device.get('port'):
+                    console_session.disconnect(int(device.get('port')))
+            except Exception:
+                pass
+
+        def _push_single_device(device):
             port = device.get('port')
-            device_type = device.get('device_type', '')
-            dev_cat = 'unknown'
-            if device_type:
-                dev_cat = classify_device(device_type)
+            device_type = device.get('device_type') or device.get('type', '')
+            dev_cat = classify_device(device_type) if device_type else 'unknown'
             commands = generate_config(tech, params, dev_cat)
             if commands.startswith("// 错误"):
-                results.append({
+                return {
                     "port": port,
                     "device_name": device.get('name', f'设备{port}'),
                     "status": "error",
                     "msg": commands
-                })
-                continue
+                }
             result = push_to_device(port, commands)
-            results.append({
+            return {
                 "port": port,
                 "device_name": device.get('name', f'设备{port}'),
                 "status": result.get('status'),
                 "log": result.get('log')
-            })
+            }
+
+        max_workers = min(len(devices), Config.BATCH_MAX_WORKERS)
+        results = [None] * len(devices)
+        with ThreadPoolExecutor(max_workers=max_workers) as executor:
+            future_to_idx = {
+                executor.submit(_push_single_device, device): idx
+                for idx, device in enumerate(devices)
+            }
+            for future in as_completed(future_to_idx):
+                idx = future_to_idx[future]
+                results[idx] = future.result()
+
         logger.info(f'批量配置完成，共处理 {len(devices)} 个设备')
         return jsonify({"status": "success", "results": results})
     except Exception as e:
@@ -254,11 +400,16 @@ def check_device_status_route():
             logger.info(f'设备状态检查结果: {result}')
             return jsonify(result)
         elif ports:
-            # 批量检查设备状态
-            results = []
-            for p in ports:
-                result = check_device_status(p)
-                results.append(result)
+            max_workers = min(len(ports), Config.BATCH_MAX_WORKERS)
+            results = [None] * len(ports)
+            with ThreadPoolExecutor(max_workers=max_workers) as executor:
+                future_to_idx = {
+                    executor.submit(check_device_status, p): idx
+                    for idx, p in enumerate(ports)
+                }
+                for future in as_completed(future_to_idx):
+                    idx = future_to_idx[future]
+                    results[idx] = future.result()
             logger.info(f'批量设备状态检查完成，共检查 {len(ports)} 个设备')
             return jsonify({"status": "success", "results": results})
         else:
@@ -362,13 +513,43 @@ def get_topology_info():
 
 @app.route('/')
 def index():
-    return render_template('index.html')
+    resp = app.make_response(render_template('index.html'))
+    resp.headers['Cache-Control'] = 'no-store, no-cache, must-revalidate, max-age=0'
+    resp.headers['Pragma'] = 'no-cache'
+    resp.headers['X-UI-Build'] = 'topo-classroom-v3'
+    return resp
+
+
+@app.route('/api/ui_build')
+def ui_build():
+    """用于确认当前连到的是不是新界面进程。"""
+    return jsonify({
+        "build": "topo-classroom-v3",
+        "features": ["topology-canvas", "step-flow", "more-drawer"]
+    })
+
+
+def _port_in_use(host, port):
+    import socket
+    sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    sock.settimeout(0.5)
+    try:
+        return sock.connect_ex((host, port)) == 0
+    finally:
+        sock.close()
 
 
 def start_flask():
     logger.info('Flask服务开始启动')
+    host = Config.HOST
+    port = Config.PORT
+    if _port_in_use(host if host != '0.0.0.0' else '127.0.0.1', port):
+        logger.error('端口 %s 已被占用！请先关闭旧的 python app.py / eNSP 进程，否则浏览器会打开旧界面。', port)
+        print(f'\n[错误] 端口 {port} 已被占用。请结束旧进程后再启动，否则会看到旧界面。\n')
+        return
     try:
-        app.run(host='127.0.0.1', port=5001, debug=False, use_reloader=False)
+        # threaded=True：SSE Console 流与按键 POST 可并发
+        app.run(host=host, port=port, debug=Config.DEBUG, use_reloader=False, threaded=True)
     except Exception as e:
         logger.error(f'Flask服务启动失败: {str(e)}')
 
@@ -402,7 +583,7 @@ def run_with_window():
     DIM_COLOR = "#6a8a9a"
 
     root = tk.Tk()
-    root.title("eNSP 自动化配置助手 v1.2")
+    root.title("eNSP配置助手 v1.2")
     root.geometry("460x320")
     root.resizable(False, False)
     root.configure(bg=BG_COLOR)
@@ -417,7 +598,7 @@ def run_with_window():
     header.pack(fill=tk.X)
     header.pack_propagate(False)
 
-    title_label = tk.Label(header, text="eNSP 自动化配置助手 v1.2",
+    title_label = tk.Label(header, text="eNSP配置助手 v1.2",
                            font=("Microsoft YaHei", 14, "bold"),
                            fg=ACCENT, bg=BG_LIGHT)
     title_label.pack(pady=(12, 0))
@@ -516,10 +697,24 @@ if __name__ == '__main__':
         run_with_window()
     else:
         logger.info('以开发模式启动')
+        port = Config.PORT
+        check_host = '127.0.0.1'
+        if _port_in_use(check_host, port):
+            logger.error('端口 %s 已被占用，拒绝启动（避免打开旧界面）', port)
+            print(f'\n[错误] 端口 {port} 已被占用。')
+            print('请先在任务管理器结束多余的 python.exe，或在 PowerShell 执行：')
+            print(f'  Get-NetTCPConnection -LocalPort {port} | Select OwningProcess')
+            print('  Stop-Process -Id <PID> -Force')
+            print('然后再运行: python app.py\n')
+            sys.exit(1)
         threading.Thread(target=start_flask, daemon=True).start()
         time.sleep(1.5)
-        webbrowser.open("http://127.0.0.1:5001")
-        logger.info('浏览器已打开')
+        if not _port_in_use(check_host, port):
+            logger.error('Flask 未能绑定端口，请查看上方日志')
+            sys.exit(1)
+        # 带 build 参数强制浏览器不走缓存
+        webbrowser.open(f"http://127.0.0.1:{port}/?ui=topo-v3")
+        logger.info('浏览器已打开（topo-classroom-v3）')
         try:
             while True:
                 time.sleep(1)

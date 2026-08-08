@@ -1,0 +1,264 @@
+{
+  "router_on_a_stick": {
+    "title": "单臂路由",
+    "summary": "交换机 Access/Trunk + 路由器子接口，实现跨 VLAN 互通。",
+    "difficulty": "基础",
+    "techs": ["vlan", "interface_ip"],
+    "required": ["vlan10", "vlan20", "sw_access1", "sw_access2", "sw_trunk", "router_phys", "gw10", "gw20", "mask"],
+    "fields": [
+      {"key": "vlan10", "label": "VLAN10 ID", "placeholder": "10"},
+      {"key": "vlan20", "label": "VLAN20 ID", "placeholder": "20"},
+      {"key": "sw_access1", "label": "交换机 Access 口(VLAN10)", "placeholder": "GigabitEthernet0/0/1"},
+      {"key": "sw_access2", "label": "交换机 Access 口(VLAN20)", "placeholder": "GigabitEthernet0/0/2"},
+      {"key": "sw_trunk", "label": "交换机 Trunk 口(连路由)", "placeholder": "GigabitEthernet0/0/24"},
+      {"key": "router_phys", "label": "路由器物理口", "placeholder": "GigabitEthernet0/0/0"},
+      {"key": "gw10", "label": "VLAN10 网关 IP", "placeholder": "192.168.10.1"},
+      {"key": "gw20", "label": "VLAN20 网关 IP", "placeholder": "192.168.20.1"},
+      {"key": "mask", "label": "子网掩码", "placeholder": "255.255.255.0"}
+    ],
+    "defaults": {
+      "vlan10": "10",
+      "vlan20": "20",
+      "sw_access1": "GigabitEthernet0/0/1",
+      "sw_access2": "GigabitEthernet0/0/2",
+      "sw_trunk": "GigabitEthernet0/0/24",
+      "router_phys": "GigabitEthernet0/0/0",
+      "gw10": "192.168.10.1",
+      "gw20": "192.168.20.1",
+      "mask": "255.255.255.0"
+    },
+    "tips": [
+      "先在交换机创建 VLAN 并配置 Access/Trunk，再配路由器子接口",
+      "PC 网关分别指向对应 VLAN 的子接口 IP",
+      "Trunk 允许的 VLAN 必须包含业务 VLAN"
+    ],
+    "steps": [
+      {
+        "id": "sw_vlan",
+        "title": "交换机：创建 VLAN",
+        "device_role": "switch",
+        "device_category": "switch",
+        "explain": "创建两个业务 VLAN，隔离广播域。",
+        "tech": "vlan",
+        "params": {
+          "vlan_operation": "create",
+          "vlan_id": "{{vlan10}},{{vlan20}}"
+        },
+        "verify": {
+          "commands": ["display vlan"],
+          "expect_contains": ["{{vlan10}}", "{{vlan20}}"]
+        }
+      },
+      {
+        "id": "sw_access10",
+        "title": "交换机：Access 接入 VLAN10",
+        "device_role": "switch",
+        "device_category": "switch",
+        "explain": "终端口设为 Access，划入 VLAN10。",
+        "tech": "vlan",
+        "params": {
+          "vlan_operation": "port_config",
+          "interface": "{{sw_access1}}",
+          "link_type": "access",
+          "vlan_id": "{{vlan10}}"
+        },
+        "verify": {
+          "commands": ["display port vlan"],
+          "expect_contains": ["{{sw_access1}}"]
+        }
+      },
+      {
+        "id": "sw_access20",
+        "title": "交换机：Access 接入 VLAN20",
+        "device_role": "switch",
+        "device_category": "switch",
+        "explain": "终端口设为 Access，划入 VLAN20。",
+        "tech": "vlan",
+        "params": {
+          "vlan_operation": "port_config",
+          "interface": "{{sw_access2}}",
+          "link_type": "access",
+          "vlan_id": "{{vlan20}}"
+        }
+      },
+      {
+        "id": "sw_trunk",
+        "title": "交换机：Trunk 上联路由器",
+        "device_role": "switch",
+        "device_category": "switch",
+        "explain": "连接路由器的口设为 Trunk，放行业务 VLAN。",
+        "tech": "vlan",
+        "params": {
+          "vlan_operation": "port_config",
+          "interface": "{{sw_trunk}}",
+          "link_type": "trunk",
+          "vlan_id": "{{vlan10}},{{vlan20}}"
+        }
+      },
+      {
+        "id": "rt_sub10",
+        "title": "路由器：子接口 VLAN10 网关",
+        "device_role": "router",
+        "device_category": "router",
+        "explain": "物理口下建 .VLAN 子接口并封装 Dot1Q，配置网关 IP。",
+        "tech": "interface_ip",
+        "params": {
+          "intf_name": "{{router_phys}}.{{vlan10}}",
+          "ip_address": "{{gw10}}",
+          "mask": "{{mask}}",
+          "intf_desc": "VLAN{{vlan10}}-GW",
+          "dot1q_vid": "{{vlan10}}"
+        },
+        "verify": {
+          "commands": ["display ip interface brief"],
+          "expect_contains": ["{{gw10}}"]
+        }
+      },
+      {
+        "id": "rt_sub20",
+        "title": "路由器：子接口 VLAN20 网关",
+        "device_role": "router",
+        "device_category": "router",
+        "explain": "同理配置 VLAN20 网关子接口。",
+        "tech": "interface_ip",
+        "params": {
+          "intf_name": "{{router_phys}}.{{vlan20}}",
+          "ip_address": "{{gw20}}",
+          "mask": "{{mask}}",
+          "intf_desc": "VLAN{{vlan20}}-GW",
+          "dot1q_vid": "{{vlan20}}"
+        },
+        "verify": {
+          "commands": ["display ip interface brief"],
+          "expect_contains": ["{{gw20}}"]
+        }
+      }
+    ]
+  },
+  "ospf_multi_area": {
+    "title": "OSPF 多区域",
+    "summary": "配置 Router-ID、骨干区域 Area0 与非骨干区域，宣告网段并可选 Stub。",
+    "difficulty": "中级",
+    "techs": ["ospf"],
+    "required": ["router_id", "area0_net", "area0_wild", "area1", "area1_net", "area1_wild"],
+    "fields": [
+      {"key": "process_id", "label": "进程 ID", "placeholder": "1"},
+      {"key": "router_id", "label": "Router ID", "placeholder": "1.1.1.1"},
+      {"key": "area0_net", "label": "Area0 网段", "placeholder": "10.0.12.0"},
+      {"key": "area0_wild", "label": "Area0 反掩码", "placeholder": "0.0.0.255"},
+      {"key": "area1", "label": "非骨干区域号", "placeholder": "1"},
+      {"key": "area1_net", "label": "Area1 网段", "placeholder": "192.168.1.0"},
+      {"key": "area1_wild", "label": "Area1 反掩码", "placeholder": "0.0.0.255"},
+      {"key": "area1_type", "label": "Area1 类型", "placeholder": "normal|stub|nssa"},
+      {"key": "silent_intf", "label": "静默接口(可选)", "placeholder": "GigabitEthernet0/0/2"}
+    ],
+    "defaults": {
+      "process_id": "1",
+      "router_id": "1.1.1.1",
+      "area0_net": "10.0.12.0",
+      "area0_wild": "0.0.0.255",
+      "area1": "1",
+      "area1_net": "192.168.1.0",
+      "area1_wild": "0.0.0.255",
+      "area1_type": "stub",
+      "silent_intf": ""
+    },
+    "tips": [
+      "所有区域必须与 Area0 相连（或通过虚链路，本实验不做）",
+      "反掩码与子网掩码相反：/24 → 0.0.0.255",
+      "Stub 区域不进外部 LSA，适合末端园区"
+    ],
+    "steps": [
+      {
+        "id": "ospf_cfg",
+        "title": "路由器：OSPF 多区域配置",
+        "device_role": "router",
+        "device_category": "router",
+        "explain": "启动 OSPF，分别在 Area0 与 Area1 宣告网段；Area1 可设为 Stub。",
+        "tech": "ospf",
+        "params": {
+          "process_id": "{{process_id}}",
+          "router_id": "{{router_id}}",
+          "silent_intf": "{{silent_intf}}",
+          "networks": "0 {{area0_net}} {{area0_wild}}\n{{area1}} {{area1_net}} {{area1_wild}} {{area1_type}}"
+        },
+        "verify": {
+          "commands": ["display ospf peer brief", "display ospf routing"],
+          "expect_contains": ["{{router_id}}"]
+        }
+      }
+    ]
+  },
+  "vrrp_dual": {
+    "title": "VRRP 双机热备",
+    "summary": "两台网关配置同一虚拟 IP：主设备高优先级，备设备低优先级并可追踪上行。",
+    "difficulty": "中级",
+    "techs": ["vrrp"],
+    "required": ["interface", "vrid", "vip", "master_priority", "backup_priority"],
+    "fields": [
+      {"key": "interface", "label": "网关接口", "placeholder": "Vlanif10"},
+      {"key": "vrid", "label": "VRID", "placeholder": "1"},
+      {"key": "vip", "label": "虚拟 IP", "placeholder": "192.168.10.254"},
+      {"key": "master_priority", "label": "主设备优先级", "placeholder": "120"},
+      {"key": "backup_priority", "label": "备设备优先级", "placeholder": "100"},
+      {"key": "track_interface", "label": "主设备追踪口(可选)", "placeholder": "GigabitEthernet0/0/1"},
+      {"key": "track_reduce", "label": "追踪降低值", "placeholder": "30"}
+    ],
+    "defaults": {
+      "interface": "Vlanif10",
+      "vrid": "1",
+      "vip": "192.168.10.254",
+      "master_priority": "120",
+      "backup_priority": "100",
+      "track_interface": "",
+      "track_reduce": "30"
+    },
+    "tips": [
+      "两端 VRID 与虚拟 IP 必须一致",
+      "终端网关指向虚拟 IP，不要指向某台实地址",
+      "主设备故障或上行 down 后，备设备应升为 Master"
+    ],
+    "steps": [
+      {
+        "id": "vrrp_master",
+        "title": "主网关：高优先级 VRRP",
+        "device_role": "master",
+        "device_category": "l3_switch",
+        "explain": "配置虚拟网关，优先级较高，成为 Master。",
+        "tech": "vrrp",
+        "params": {
+          "interface": "{{interface}}",
+          "vrid": "{{vrid}}",
+          "virtual_ip": "{{vip}}",
+          "priority": "{{master_priority}}",
+          "preempt_mode": "enable",
+          "track_interface": "{{track_interface}}",
+          "track_priority_reduce": "{{track_reduce}}"
+        },
+        "verify": {
+          "commands": ["display vrrp brief"],
+          "expect_contains": ["Master", "{{vip}}"]
+        }
+      },
+      {
+        "id": "vrrp_backup",
+        "title": "备网关：低优先级 VRRP",
+        "device_role": "backup",
+        "device_category": "l3_switch",
+        "explain": "同 VRID/VIP，优先级较低，平时为 Backup。",
+        "tech": "vrrp",
+        "params": {
+          "interface": "{{interface}}",
+          "vrid": "{{vrid}}",
+          "virtual_ip": "{{vip}}",
+          "priority": "{{backup_priority}}",
+          "preempt_mode": "enable"
+        },
+        "verify": {
+          "commands": ["display vrrp brief"],
+          "expect_contains": ["{{vip}}"]
+        }
+      }
+    ]
+  }
+}
