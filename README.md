@@ -118,7 +118,6 @@ eNSP_AutoConfig/
 ├── device_info_reader.py   # 设备信息读取
 ├── ai_handler.py           # AI 助手
 ├── template_manager.py     # 模板管理
-<<<<<<< HEAD
 ├── history_manager.py      # 历史记录
 ├── config.py               # 集中配置
 ├── console_session.py      # 交互式 Console
