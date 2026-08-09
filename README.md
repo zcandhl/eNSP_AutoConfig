@@ -5,7 +5,7 @@
 **华为 eNSP 网络设备自动化配置助手（eNSP AutoConfig v1.2）**
 
 [![Version](https://img.shields.io/badge/version-1.2-blue.svg)](https://github.com/zcandhl/eNSP_AutoConfig)
-[![License](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
+[![License](https://img.shields.io/badge/license-Apache%202.0-blue.svg)](LICENSE)
 [![Python](https://img.shields.io/badge/python-3.8+-yellow.svg)](https://www.python.org)
 
 </div>
@@ -108,6 +108,8 @@ python build.py
 
 ```
 eNSP_AutoConfig/
+├── LICENSE                 # Apache License 2.0
+├── NOTICE                  # 版权与归属说明
 ├── app.py                  # Flask 应用入口
 ├── core_logic.py           # 拓扑解析、推送、校验
 ├── generators/             # 配置生成（交换/路由/服务）+ 命令注解
@@ -146,7 +148,15 @@ eNSP_AutoConfig/
 
 ## 许可证
 
-本项目基于 [MIT License](LICENSE) 开源。
+本项目基于 [Apache License 2.0](LICENSE) 开源。
+
+版权所有 © 2026 zcandhl
+
+根据 Apache License 2.0，您可以自由使用、修改和分发本项目，但须：
+
+- 保留 [LICENSE](LICENSE) 与版权声明
+- 若附带 [NOTICE](NOTICE)，分发时须一并保留其中的归属说明
+- 修改过的文件需注明变更
 
 ---
 

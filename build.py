@@ -26,6 +26,8 @@ app_py = os.path.join(ROOT_DIR, 'app.py')
 templates_dir = os.path.join(ROOT_DIR, 'templates')
 static_dir = os.path.join(ROOT_DIR, 'static')
 teaching_dir = os.path.join(ROOT_DIR, 'teaching')
+license_file = os.path.join(ROOT_DIR, 'LICENSE')
+notice_file = os.path.join(ROOT_DIR, 'NOTICE')
 
 command = (
     'pyinstaller --noconfirm --onefile '
@@ -52,6 +54,8 @@ command = (
     '--add-data "' + templates_dir + ';templates/" '
     '--add-data "' + static_dir + ';static/" '
     '--add-data "' + teaching_dir + ';teaching/" '
+    '--add-data "' + license_file + ';." '
+    '--add-data "' + notice_file + ';." '
     '--name eNSP_AutoConfig '
     '--noconsole '
     '"' + app_py + '"'
@@ -80,6 +84,14 @@ history_dir = os.path.join(DIST_DIR, 'history')
 if not os.path.exists(history_dir):
     os.makedirs(history_dir)
     print("  Created history dir: " + history_dir)
+
+# 分发目录附带许可证文本（Apache 2.0）
+for name in ('LICENSE', 'NOTICE'):
+    src = os.path.join(ROOT_DIR, name)
+    dst = os.path.join(DIST_DIR, name)
+    if os.path.exists(src):
+        shutil.copy2(src, dst)
+        print("  Copied " + name + " -> dist/")
 
 print("")
 print("Usage: Double-click eNSP_AutoConfig.exe to start")

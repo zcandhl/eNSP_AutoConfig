@@ -51,6 +51,8 @@ print("\n[4/6] PyInstaller packaging (onefile mode)...")
 app_py = os.path.join(ROOT_DIR, 'app.py')
 templates_dir = os.path.join(ROOT_DIR, 'templates')
 static_dir = os.path.join(ROOT_DIR, 'static')
+license_file = os.path.join(ROOT_DIR, 'LICENSE')
+notice_file = os.path.join(ROOT_DIR, 'NOTICE')
 
 hidden_imports = [
     "jinja2",
@@ -82,6 +84,8 @@ for imp in hidden_imports:
 command.extend([
     "--add-data", templates_dir + ";templates/",
     "--add-data", static_dir + ";static/",
+    "--add-data", license_file + ";.",
+    "--add-data", notice_file + ";.",
     app_py
 ])
 
@@ -102,6 +106,12 @@ print("\n[6/6] Creating data directories...")
 history_dir = os.path.join(DIST_DIR, 'data', 'history')
 os.makedirs(history_dir, exist_ok=True)
 print(f"  Created: {history_dir}")
+for name in ('LICENSE', 'NOTICE'):
+    src = os.path.join(ROOT_DIR, name)
+    dst = os.path.join(DIST_DIR, name)
+    if os.path.exists(src):
+        shutil.copy2(src, dst)
+        print(f"  Copied {name} -> dist/")
 
 print("\n" + "=" * 60)
 print("Build completed!")
