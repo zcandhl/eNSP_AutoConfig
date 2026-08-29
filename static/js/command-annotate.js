@@ -3,6 +3,11 @@
 var _livePreviewTimer = null;
 var currentLearnTab = 'teach';
 
+function syncLearnCollapsedLayout() {
+    var split = document.querySelector('.main-body.work-split');
+    if (split) split.classList.toggle('learn-collapsed', !!learnPanelCollapsed);
+}
+
 function toggleLearnPanel(forceExpand) {
     var panel = document.getElementById('learnPanel');
     var btn = document.getElementById('learnToggleBtn');
@@ -15,6 +20,7 @@ function toggleLearnPanel(forceExpand) {
         learnPanelCollapsed = !learnPanelCollapsed;
     }
     panel.classList.toggle('collapsed', learnPanelCollapsed);
+    syncLearnCollapsedLayout();
     if (btn) btn.classList.toggle('active', !learnPanelCollapsed);
     try {
         localStorage.setItem('ensp-learn-collapsed', learnPanelCollapsed ? '1' : '0');
@@ -66,6 +72,7 @@ function initLearnPanel() {
     var panel = document.getElementById('learnPanel');
     var btn = document.getElementById('learnToggleBtn');
     if (panel) panel.classList.toggle('collapsed', learnPanelCollapsed);
+    syncLearnCollapsedLayout();
     if (btn) btn.classList.toggle('active', !learnPanelCollapsed);
     var tab = 'teach';
     try { tab = localStorage.getItem('ensp-learn-tab') || 'teach'; } catch (e) { /* ignore */ }

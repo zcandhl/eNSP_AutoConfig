@@ -1239,6 +1239,12 @@ body[data-view="workspace"] .teach-workspace {
     background: transparent;
 }
 
+/* 学习区收起后改为单列，中间配置区占满剩余宽度 */
+.teach-work-split.learn-collapsed,
+.teach-work-split:has(> .learn-panel.collapsed) {
+    grid-template-columns: minmax(0, 1fr) !important;
+}
+
 .teach-config-panel {
     border-radius: 16px !important;
     overflow: hidden;
@@ -1398,6 +1404,11 @@ body[data-view="workspace"] .teach-workspace {
     flex: 1;
     min-height: 0;
     overflow: hidden;
+}
+
+.main-body.work-split.learn-collapsed,
+.main-body.work-split:has(> .learn-panel.collapsed) {
+    grid-template-columns: minmax(0, 1fr);
 }
 
 .config-column {
